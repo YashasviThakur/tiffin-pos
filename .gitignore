@@ -1,0 +1,7 @@
+node_modules/
+# databases and backups hold customer numbers, keys and PIN hashes
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
