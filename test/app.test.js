@@ -642,6 +642,9 @@ test('the table board follows the kitchen and the overview is for the owner', as
   assert.equal(after.week.length, 7);
   assert.equal(after.week.at(-1).total, after.sales);
   assert.equal(after.floor.occupied, before.floor.occupied - 1);
+  assert.ok((await ok(cashier('/api/bills'))).some(b => b.table_name === 'T9'));
+  // quick picks on the billing screen: what sells, for anyone who takes orders
+  assert.ok((await ok(captain('/api/menu'))).popular.includes(ids.dosa));
 });
 
 test('mistyping the owner PIN now and then never locks approval out', async () => {

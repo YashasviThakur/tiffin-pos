@@ -30,6 +30,14 @@ export function floor(db) {
   return { tables, queue: cards.sort((a, b) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status) || b.minutes - a.minutes) };
 }
 
+// the eight items ordered most across the last 80 bills that stand
+export function popular(db) {
+  const sold = new Map();
+  for (const b of db.prepare('SELECT lines FROM bills WHERE uid NOT IN (SELECT bill_uid FROM bill_cancels) ORDER BY id DESC LIMIT 80').all())
+    for (const l of JSON.parse(b.lines)) if (l.item_id) sold.set(l.item_id, (sold.get(l.item_id) || 0) + l.qty);
+  return [...sold].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([id]) => id);
+}
+
 export function overview(db) {
   const date = today(), from = `${date}T00:00:00`, to = `${date}T23:59:59`;
   const bills = db.prepare(`SELECT total, discount, subtotal, lines, payments FROM bills WHERE created_at BETWEEN ? AND ?

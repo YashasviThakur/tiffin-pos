@@ -9,7 +9,7 @@ import qrcode from 'qrcode-generator';
 import { openDb, backup } from './db.js';
 import * as core from './core.js';
 import * as books from './books.js';
-import { floor, overview } from './views.js';
+import { floor, overview, popular } from './views.js';
 import { report, csv, tallyXml } from './reports.js';
 import { ask } from './ai.js';
 
@@ -216,7 +216,7 @@ function routes(db, file) {
   get('/api/me', ANY, ({ user, req }) => ({ name: user.name, role: user.role, settings: publicSettings(db), point_value: Number(setting(db, 'point_value', '100')), lan: lanAddress(req.socket.localPort) }));
 
   // menu and simple records
-  get('/api/menu', ANY, () => core.menu(db));
+  get('/api/menu', ANY, () => ({ ...core.menu(db), popular: popular(db) }));
   get('/api/tables', ANY, () => db.prepare(`SELECT t.id, t.name, t.seats, t.active, o.id order_id, o.status order_status FROM tables t
     LEFT JOIN orders o ON o.table_id=t.id AND o.status IN ('open','pending') WHERE t.active=1 GROUP BY t.id ORDER BY t.name`).all());
   for (const entity of Object.keys(ENTITIES)) {
@@ -289,8 +289,8 @@ function routes(db, file) {
   get('/api/shift', CASH, () => books.shiftState(db));
   post('/api/shift/open', CASH, ({ body, user }) => books.openShift(db, body, user));
   post('/api/shift/close', CASH, ({ body, user }) => books.closeShift(db, body, user));
-  get('/api/bills', CASH, ({ query }) => db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.type, b.user, b.created_at, b.payments, c.reason cancel_reason FROM bills b
-    LEFT JOIN bill_cancels c ON c.bill_uid=b.uid WHERE substr(b.created_at,1,10)=? ORDER BY b.id DESC`).all(query.get('date') || core.today()));
+  get('/api/bills', CASH, ({ query }) => db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.type, b.user, b.created_at, b.payments, b.customer, t.name table_name, c.reason cancel_reason FROM bills b
+    LEFT JOIN orders o ON o.id=b.order_id LEFT JOIN tables t ON t.id=o.table_id LEFT JOIN bill_cancels c ON c.bill_uid=b.uid WHERE substr(b.created_at,1,10)=? ORDER BY b.id DESC`).all(query.get('date') || core.today()));
   post('/api/bills/:uid/cancel', OWNER, ({ params: [uid], body, user }) => core.cancelBill(db, uid, body.reason, user));
 
   // customers, stock, money
