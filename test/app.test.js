@@ -432,7 +432,7 @@ test('a wrong customer is corrected at rebilling, and wallet spends are logged',
 });
 
 test('the day summary follows cash into and out of the drawer', async () => {
-  const drawer = async () => Number((await summary())['Cash expected in drawer']);
+  const drawer = async () => { const n = Number((await summary())['Cash in less cash out']); assert.ok(Number.isFinite(n), 'the summary has a drawer line'); return n; };
   const start = await drawer();
   const customer = (await ok(cashier('/api/customer?phone=9000077777'))).id;
   await ok(cashier('/api/wallet', { customer_id: customer, amount: 100000, mode: 'cash' }));
@@ -533,4 +533,133 @@ test('empty payment boxes are never taken to mean cash', () => {
   assert.deepEqual(paid({ full: 'upi' }, modes, 10500), [{ mode: 'upi', amount: 10500 }]);
   assert.deepEqual(paid({ cash: '200', full: 'upi' }, modes, 10500), [{ mode: 'cash', amount: 20000 }], 'a filled box wins');
   assert.deepEqual(paid({}, modes, 0), [], 'nothing to collect');
+});
+
+/* ---------- money that is not the bill itself ---------- */
+let extra = 0;
+const phone = () => `91${String(10000000 + ++extra)}`;
+const dishOrder = async (qty = 1) => (await ok(cashier('/api/orders', { type: 'takeaway', lines: [{ item_id: ids.dosa, qty }] }))).id;
+const billAs = (who, id, body) => who(`/api/orders/${id}/bill`, body);
+const today = async () => Object.fromEntries((await ok(owner('/api/report/summary'))).rows);
+
+test('a due bill is collected once, reversed by a second entry, and only then cancellable', async () => {
+  const before = await today();
+  const number = phone();
+  const id = await dishOrder(2); // 210.00
+  assert.equal((await billAs(cashier, id, { payments: [{ mode: 'due', amount: 21000 }] })).status, 400, 'money cannot be owed by nobody');
+  const bill = await ok(billAs(cashier, id, { phone: number, name: 'Asha', payments: [{ mode: 'cash', amount: 1000 }, { mode: 'due', amount: 20000 }] }));
+  const find = async () => (await ok(cashier('/api/customers'))).find(c => c.phone === number);
+  const customer = await find();
+  assert.equal(customer.owes, 20000);
+  assert.equal(customer.points, 1, 'points only for the money paid');
+  const collect = body => cashier(`/api/dues/${bill.uid}/collect`, body);
+  assert.equal((await collect({ amount: 20001, mode: 'cash' })).status, 400);
+  assert.equal((await collect({ amount: 100, mode: 'wallet' })).status, 400);
+  assert.equal((await ok(collect({ amount: 5000, mode: 'upi', request: 'r1' }))).owed, 15000);
+  assert.equal((await ok(collect({ amount: 5000, mode: 'upi', request: 'r1' }))).owed, 15000, 'a repeated request is not counted twice');
+  const dues = await ok(cashier('/api/dues'));
+  assert.equal(dues.owed, 15000);
+  assert.equal(dues.collections.length, 1);
+  assert.equal((await owner(`/api/bills/${bill.uid}/cancel`, { reason: 'wrong' })).status, 409, 'money was taken against it');
+  const reverse = who => who(`/api/collections/${dues.collections[0].id}/reverse`, { reason: 'typed twice' });
+  assert.equal((await reverse(cashier)).status, 403);
+  await ok(reverse(owner));
+  assert.equal((await reverse(owner)).status, 409);
+  assert.equal((await collect({ amount: 5000, mode: 'upi', request: 'r1' })).status, 409, 'a reversed collection must not answer as saved');
+  const ledger = await ok(owner('/api/report/ledger_due'));
+  assert.equal(ledger.rows.at(-1)[4], '200.00', 'the ledger ends at what is owed');
+  await ok(owner(`/api/bills/${bill.uid}/cancel`, { reason: 'wrong table' }));
+  assert.equal((await find()).owes, 0);
+  assert.equal((await ok(owner('/api/report/ledger_due'))).rows.at(-1)[4], '0.00');
+  assert.equal((await today())['Cash in less cash out'], before['Cash in less cash out'], 'the cash part went back');
+  assert.throws(() => shop.db.prepare('DELETE FROM dues').run(), /append-only/);
+});
+
+test('a bill with no charge needs the owner and a reason', async () => {
+  const id = await dishOrder(); // 100.00 before tax
+  const nc = { nc: true, reason: 'staff meal' };
+  assert.equal((await billAs(captain, id, nc)).status, 403);
+  assert.equal((await billAs(cashier, id, nc)).status, 403);
+  assert.equal((await billAs(cashier, id, { ...nc, owner_pin: '0000' })).status, 403);
+  assert.equal((await billAs(owner, id, { discount: 10000, payments: [] })).status, 400, 'a full discount goes through No charge, which records who and why');
+  assert.equal((await billAs(owner, id, { nc: true })).status, 400);
+  const before = await today();
+  const bill = await ok(billAs(cashier, id, { ...nc, owner_pin: '1357' }));
+  const saved = await ok(cashier(`/api/public/bill/${bill.uid}`));
+  assert.equal(saved.total, 0);
+  assert.deepEqual(saved.payments, [{ mode: 'nc', amount: 0 }]);
+  const after = await today();
+  assert.equal(after['No-charge bills'], before['No-charge bills'] + 1);
+  assert.equal(after.Discounts, before.Discounts, 'not counted as a discount');
+  const log = (await ok(owner('/api/audit'))).find(a => a.action === 'no_charge');
+  assert.match(log.detail, /"approved_by":"(?!Ravi)/);
+  const tally = await ok(owner('/api/report/tally'));
+  assert.ok(!tally.includes(`>${bill.number}<`) || !tally.includes('<AMOUNT>0.00</AMOUNT>'), 'no empty voucher');
+});
+
+test('the shift count compares the drawer with what should be there, once', async () => {
+  const shift = body => cashier('/api/shift/close', body);
+  assert.equal((await shift({ counted: 0 })).status, 409);
+  assert.equal((await captain('/api/shift')).status, 403);
+  await ok(cashier('/api/shift/open', { opening: 50000 }));
+  assert.equal((await cashier('/api/shift/open', { opening: 1 })).status, 409);
+  await ok(billAs(cashier, await dishOrder(), { payments: [{ mode: 'cash', amount: 10500 }] }));
+  await ok(billAs(cashier, await dishOrder(), { payments: [{ mode: 'upi', amount: 10500 }] }));
+  await ok(cashier('/api/expenses', { note: 'milk', amount: 3000 }));
+  const open = await ok(cashier('/api/shift'));
+  assert.ok(!('expected' in open.open), 'the answer is not shown before counting');
+  const closed = await ok(shift({ counted: 57000, note: 'short' }));
+  assert.equal(closed.open, null);
+  assert.equal(closed.last.expected, 57500);
+  assert.equal(closed.last.counted - closed.last.expected, -500);
+  assert.throws(() => shop.db.prepare('UPDATE shifts SET counted=1').run(), /cannot change/);
+  const cash = (await ok(owner('/api/report/ledger_cash'))).rows;
+  assert.equal(Number(cash.at(-1)[4]).toFixed(2), Number((await today())['Cash in less cash out']).toFixed(2), 'ledger and summary agree');
+});
+
+test('the table board follows the kitchen and the overview is for the owner', async () => {
+  const table = await (async () => (await ok(owner('/api/e/tables', { name: 'T9' }))).id)();
+  const seat = async () => (await ok(captain('/api/floor'))).tables.find(t => t.id === table).order;
+  assert.equal(await seat(), null);
+  const order = await ok(captain('/api/orders', { type: 'dine', table_id: table, lines: [{ item_id: ids.dosa, qty: 2 }] }));
+  assert.equal((await seat()).status, 'new');
+  assert.equal((await seat()).total, 21000);
+  await ok(captain(`/api/orders/${order.id}/kot`, {}));
+  assert.equal((await seat()).status, 'preparing');
+  const line = (await ok(captain('/api/kitchen'))).find(l => l.order_id === order.id).id;
+  await ok(captain(`/api/lines/${line}/status`, { status: 'preparing' }));
+  await ok(captain(`/api/lines/${line}/status`, { status: 'ready' }));
+  assert.equal((await seat()).status, 'ready');
+  assert.deepEqual((await seat()).ready, [line]);
+  await ok(captain(`/api/lines/${line}/status`, { status: 'served' }));
+  assert.equal((await seat()).status, 'served');
+  assert.equal((await cashier('/api/overview')).status, 403);
+  const before = await ok(owner('/api/overview'));
+  await ok(billAs(cashier, order.id, { payments: [{ mode: 'card', amount: 21000 }] }));
+  const after = await ok(owner('/api/overview'));
+  assert.equal(after.sales, before.sales + 21000);
+  assert.equal(after.received.card, before.received.card + 21000);
+  assert.equal(after.week.length, 7);
+  assert.equal(after.week.at(-1).total, after.sales);
+  assert.equal(after.floor.occupied, before.floor.occupied - 1);
+});
+
+test('mistyping the owner PIN now and then never locks approval out', async () => {
+  const app = await start('approve');
+  process.env.TRUST_PROXY = '1'; // so the counter phone counts as another device
+  try {
+    const boss = client(app), till = client(app), from = { 'x-forwarded-for': '10.0.0.5' };
+    await ok(boss('/api/setup', { name: 'O', pin: '4321' }));
+    await ok(boss('/api/login', { user_id: 1, pin: '4321' }));
+    const cashierId = (await ok(boss('/api/e/users', { name: 'C', role: 'cashier', pin: '2468' }))).id;
+    const category_id = (await ok(boss('/api/e/categories', { name: 'Food' }))).id;
+    const item_id = (await ok(boss('/api/e/items', { category_id, name: 'Tea', price: 1000, tax_rate: 0 }))).id;
+    await ok(till('/api/login', { user_id: cashierId, pin: '2468' }, from));
+    for (let i = 0; i < 21; i++) {
+      const { id } = await ok(till('/api/orders', { type: 'takeaway', lines: [{ item_id, qty: 1 }] }, from));
+      const give = owner_pin => till(`/api/orders/${id}/bill`, { nc: true, reason: 'staff', owner_pin }, from);
+      assert.equal((await give('0000')).status, 403);
+      await ok(give('4321'));
+    }
+  } finally { delete process.env.TRUST_PROXY; }
 });

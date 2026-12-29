@@ -31,6 +31,10 @@ npm start
 
 Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds the bill to the rupee.
 
+## Kaffa House
+
+`node kaffa/setup.js` loads the café's details, its 403-item menu and 8 tables into a new database, then `npm start` asks the owner to create an account. Prices are loaded with 0% GST, matching the café's prototype; confirm that before billing. The vegetarian marks were guessed from dish names, so check every one under Manage. Pancakes, some burgers and a few other unclear dishes are marked non-veg.
+
 ## What it does
 
 - Dine in, takeaway and delivery billing, with phone orders marked as such and a guest count per table.
@@ -39,6 +43,10 @@ Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds t
 - Kitchen screen and printed tickets, rider assignment and delivery status.
 - Stock that drops with each sale from recipes, purchase orders, vendor bills and what you still owe.
 - Table bookings with pre-orders, customer feedback, expenses, reports and an audit log.
+- A table board with timers and a service queue, and an overview of the day for the owner.
+- Bills on a customer's account, collected later in parts, and no-charge bills that need the owner.
+- A cash count at the end of each shift, and ledgers for cash, UPI, card and dues. Bills on account earn no loyalty points.
+  The Tally export holds sales only, so record collections of dues in Tally by hand.
 
 ## Screens
 
@@ -53,7 +61,7 @@ Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds t
 
 Orders from customers wait on the billing screen until staff accept them.
 
-Staff roles: the owner can do everything. A cashier bills, manages stock and sees reports. A captain takes orders. Kitchen staff see the kitchen screen. Only the owner can cancel a saved bill, a reason is required, and the cancelled bill stays on record. A table with a running order has to be billed or voided before an older bill from it can be cancelled.
+Staff roles: the owner can do everything. A cashier bills, manages stock, sees reports, collects dues and counts the drawer. A completely free bill needs the owner's PIN. Discounts short of that are not capped; each one is in the audit log. A captain takes orders. Kitchen staff see the kitchen screen. Only the owner can cancel a saved bill, a reason is required, and the cancelled bill stays on record. A table with a running order has to be billed or voided before an older bill from it can be cancelled.
 
 Five wrong PINs lock that account on that device for a minute, and each further miss doubles the wait, up to an hour. Twenty wrong PINs on one account from any mix of devices lock it everywhere except the counter computer. Restarting the server clears the locks.
 
@@ -114,7 +122,7 @@ Not included:
 - Swiggy, Zomato and other delivery apps (ONDC, Uber Eats, Magicpin).
 - Things that need an account with another company: payment gateways, card terminals, GST e-invoicing, SAP, automated WhatsApp campaigns.
 - A central menu pushed to outlets. Head office receives bills only.
-- Reading vendor invoices from a photo, and cash drawers.
+- Reading vendor invoices from a photo, and opening a cash drawer from the software.
 - Payroll, staff task management and retail billing, which Petpooja sells as separate products.
 
 ## Tests

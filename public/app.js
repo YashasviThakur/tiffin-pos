@@ -26,17 +26,34 @@ async function signIn() {
   const boot = await api('/api/boot');
   const fields = boot.setup
     ? [['restaurant', 'Restaurant name'], ['name', 'Your name'], ['pin', 'Choose a PIN (4 to 8 digits)', 'password']]
-    : [['user_id', 'Who are you?', 'select'], ['pin', 'PIN', 'password']];
-  const inputs = fields.map(([name, label, type]) => h('label', {}, label, type === 'select'
-    ? h('select', { name }, boot.users.map(u => h('option', { value: u.id }, u.name)))
-    : h('input', { name, type: type || 'text', required: true, inputmode: type ? 'numeric' : null })));
-  document.body.replaceChildren(h('main', { class: 'narrow' }, h('form', { class: 'card', onsubmit: run(async e => {
-    e.preventDefault();
-    const body = Object.fromEntries(new FormData(e.target));
-    if (boot.setup) await api('/api/setup', body);
-    else await api('/api/login', body);
-    boot.setup ? signIn() : start();
-  }) }, h('h1', {}, boot.setup ? 'Set up your restaurant' : boot.name), inputs, h('button', { class: 'primary' }, boot.setup ? 'Create owner account' : 'Sign in'))));
+    : [['pin', 'PIN', 'password']];
+  const inputs = fields.map(([name, label, type]) => h('label', {}, label, h('input', { name, type: type || 'text', required: true,
+    inputmode: type ? 'numeric' : null, maxlength: type ? 8 : null, value: name === 'restaurant' && boot.name !== 'Tiffin' ? boot.name : '' })));
+  const pin = inputs.at(-1).querySelector('input');
+  // one button per person; the chosen id travels in the hidden field
+  const who = h('input', { type: 'hidden', name: 'user_id', value: boot.users[0]?.id ?? '' });
+  const people = boot.users.map((u, i) => h('button', { type: 'button', 'aria-pressed': String(!i), onclick: e => {
+    who.value = u.id; pin.value = '';
+    for (const b of people) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+  } }, u.name));
+  const key = (text, label, press) => h('button', { type: 'button', 'aria-label': label, onclick: () => { pin.value = press(pin.value).slice(0, 8); } }, text);
+  const keypad = h('div', { class: 'keypad' }, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => key(n, `${n}`, v => v + n)),
+    key('Clear', 'Clear', () => ''), key(0, '0', v => `${v}0`), key('⌫', 'Delete last digit', v => v.slice(0, -1)));
+  document.body.replaceChildren(h('main', { class: 'login' },
+    h('div', { class: 'art' },
+      h('div', { class: 'brand' }, h('img', { src: '/bean.svg', alt: '' }), boot.name),
+      h('img', { class: 'poster', src: '/cafe-art.svg', alt: '' })),
+    h('form', { class: 'entry', onsubmit: run(async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target));
+      if (boot.setup) await api('/api/setup', body);
+      else await api('/api/login', body);
+      boot.setup ? signIn() : start();
+    }) },
+      h('h1', {}, boot.setup ? 'Set up your restaurant' : 'Welcome back'),
+      !boot.setup && [h('p', { class: 'muted' }, 'Choose who you are and enter your PIN.'), who, h('div', { class: 'people' }, people)],
+      inputs, !boot.setup && keypad,
+      h('button', { class: 'primary' }, boot.setup ? 'Create owner account' : 'Sign in'))));
 }
 
 /* ---------- kitchen slips ---------- */
@@ -50,11 +67,124 @@ function slip(title, order, lines) {
 }
 const printKot = (order, kot) => kot?.kot && slip(`KOT ${kot.kot}`, order, kot.lines);
 
+/* ---------- table board ---------- */
+let pick = null; // the table or order that Sell should open on
+const openSell = choice => { pick = choice; location.hash = '#sell'; };
+const STATUS = { waiting: 'Needs approval', ready: 'Ready', new: 'Not sent', preparing: 'Preparing', served: 'Served', seated: 'Seated' };
+const place = c => (c.table_name ? `Table ${c.table_name}` : `${c.type === 'delivery' ? 'Delivery' : 'Token'} ${c.token}`);
+// a screen that redraws itself must not throw the keyboard user back to the top
+const keepFocus = draw => { const id = document.activeElement?.id; draw(); if (id) document.getElementById(id)?.focus(); };
+
+function shiftBar(shift, after) {
+  const gap = s => (s.counted === s.expected ? 'matched' : `${rs(Math.abs(s.counted - s.expected))} ${s.counted < s.expected ? 'short' : 'over'}`);
+  const start = run(async () => {
+    const v = await ask('Open a shift', [{ name: 'opening', label: 'Cash in the drawer now ₹', type: 'number', required: true }], 'Open shift');
+    if (v) { await api('/api/shift/open', { opening: paise(v.opening) }); await after(); }
+  });
+  const close = run(async () => {
+    const v = await ask('Close the shift', [{ name: 'counted', label: 'Cash counted in the drawer ₹', type: 'number', required: true }, { name: 'note', label: 'Note (optional)' }], 'Close shift',
+      h('p', { class: 'muted' }, 'Count first. What should be there is shown after you save.'));
+    if (!v) return;
+    const { last } = await api('/api/shift/close', { counted: paise(v.counted), note: v.note });
+    toast(`Drawer ${gap(last)}: ${rs(last.counted)} counted, ${rs(last.expected)} expected`, last.counted !== last.expected);
+    await after();
+  });
+  const { open, last } = shift;
+  return h('div', { class: 'card row' },
+    h('div', { class: 'grow' }, h('b', {}, open ? `Shift open since ${open.opened_at.slice(11, 16)}` : 'No shift open'),
+      h('div', { class: 'muted' }, open ? `${open.opened_by} started with ${rs(open.opening)}`
+        : last ? `Last count by ${last.closed_by}: ${rs(last.counted)} counted, ${rs(last.expected)} expected, ${gap(last)}${last.note ? `. Note: ${last.note}` : ''}`
+        : 'Open a shift to check the drawer at the end of the day.')),
+    h('button', { id: 'shift', class: open ? '' : 'primary', onclick: open ? close : start }, open ? 'Close shift' : 'Open shift'));
+}
+
+async function floorPage() {
+  let filter = 'all', data, seen = '';
+  const paint = () => keepFocus(() => {
+    const [{ tables, queue }, calls, shift] = data;
+    const occupied = tables.filter(t => t.order).length;
+    const jobs = queue.filter(c => filter === 'all' || c.status === filter);
+    show(h('div', { class: 'row' }, h('h1', { class: 'grow' }, 'Dining room'), h('button', { id: 'takeaway', class: 'primary', onclick: () => openSell({ type: 'takeaway' }) }, 'New takeaway')),
+      h('p', { class: 'muted' }, `${occupied} occupied · ${tables.length - occupied} free`),
+      calls.length > 0 && h('div', { class: 'row' }, calls.map(c => h('button', { id: `call-${c.id}`, class: 'on', onclick: run(async () => { await api(`/api/calls/${c.id}/done`, {}); await draw(); }) }, `Table ${c.table_name}: ${c.reason} ✓`))),
+      shift && shiftBar(shift, draw),
+      h('div', { class: 'dining' },
+        h('div', { class: 'seats' }, tables.map(t => h('button', { id: `seat-${t.id}`, class: 'seat', 'data-status': t.order?.status || (t.waiting ? 'waiting' : 'free'), onclick: () => openSell({ type: 'dine', table_id: t.id }) },
+          h('b', {}, `Table ${t.name}`),
+          t.order ? [h('strong', {}, rs(t.order.total)), h('span', { class: 'muted' }, `${t.order.minutes} min · ${t.order.items} ${t.order.items === 1 ? 'item' : 'items'}`), h('span', { class: 'tag' }, STATUS[t.order.status])]
+            : [h('span', { class: 'muted' }, `${t.seats} seats`), h('span', { class: 'tag' }, t.waiting ? STATUS.waiting : 'Free')])),
+          !tables.length && h('p', { class: 'muted' }, 'No tables yet. Add them under Manage.')),
+        h('aside', { class: 'card', 'aria-label': 'Service queue' }, h('h2', {}, 'Service queue'),
+          h('div', { class: 'row' }, ['all', 'waiting', 'ready', 'new', 'preparing'].map(k => h('button', { id: `filter-${k}`, class: filter === k ? 'on' : '', 'aria-pressed': String(filter === k), onclick: () => { filter = k; paint(); } },
+            `${k === 'all' ? 'All' : STATUS[k]} (${k === 'all' ? queue.length : queue.filter(c => c.status === k).length})`))),
+          jobs.map(c => h('div', { class: 'job', 'data-status': c.status },
+            h('div', { class: 'row' }, h('b', { class: 'grow' }, place(c), c.customer && ` · ${c.customer}`), h('span', { class: 'tag' }, STATUS[c.status]), h('span', { class: 'muted' }, `${c.minutes} min`)),
+            h('div', { class: 'muted' }, c.dishes.join(', ')), c.note && h('p', { class: 'note' }, c.note),
+            h('div', { class: 'row end' },
+              c.status === 'ready' && h('button', { id: `served-${c.order_id}`, onclick: run(async () => { for (const id of c.ready) await api(`/api/lines/${id}/status`, { status: 'served' }); await draw(); }) }, 'Mark served'),
+              h('button', { id: `open-${c.order_id}`, onclick: () => openSell(c) }, c.status === 'waiting' ? 'Review' : 'Open order')))),
+          !jobs.length && h('p', { class: 'muted' }, 'Nothing here.'))));
+  });
+  const draw = async () => {
+    data = await Promise.all([api('/api/floor'), api('/api/calls'), me.role === 'captain' ? null : api('/api/shift')]);
+    const next = JSON.stringify(data);
+    if (next !== seen) { seen = next; paint(); }
+  };
+  await draw();
+  every(5000, draw);
+}
+
+/* ---------- owner overview ---------- */
+const newExpense = after => run(async () => {
+  const v = await ask('New expense', [{ name: 'note', label: 'What for', required: true }, { name: 'amount', label: 'Amount ₹', type: 'number', required: true }]);
+  if (v) { await api('/api/expenses', { note: v.note, amount: paise(v.amount) }); await after(); }
+});
+
+async function overviewPage() {
+  let seen = '';
+  const paint = o => keepFocus(() => {
+    const metric = (label, value, note) => h('div', { class: 'card metric' }, h('span', { class: 'muted' }, label), h('b', {}, value), h('span', { class: 'muted' }, note));
+    const max = Math.max(1, ...o.week.map(d => d.total));
+    const average = Math.round(o.week.slice(0, 6).reduce((s, d) => s + d.total, 0) / 6);
+    const weekday = date => new Date(`${date}T12:00`).toLocaleDateString('en-IN', { weekday: 'short' });
+    const { cash, upi, card } = o.received;
+    const review = (title, text, hash) => h('div', { class: 'review' }, h('div', { class: 'grow' }, h('b', {}, title), h('div', { class: 'muted' }, text)), hash && h('a', { id: `to-${title}`, href: hash, 'aria-label': `Open ${title}` }, 'Open'));
+    const drawer = o.shift.open ? `Open since ${o.shift.open.opened_at.slice(11, 16)}` : o.shift.last
+      ? `Last count ${o.shift.last.counted === o.shift.last.expected ? 'matched' : `was ${rs(Math.abs(o.shift.last.counted - o.shift.last.expected))} ${o.shift.last.counted < o.shift.last.expected ? 'short' : 'over'}`}${o.shift.last.note ? `. Note: ${o.shift.last.note}` : ''}` : 'No shift opened yet';
+    show(h('div', { class: 'row' }, h('h1', { class: 'grow' }, `Today at ${me.settings.name}`),
+      h('button', { id: 'spend', onclick: newExpense(draw) }, 'Add expense'), h('button', { id: 'sell-new', class: 'primary', onclick: () => openSell({ type: 'dine' }) }, 'New order')),
+      h('div', { class: 'metrics' },
+        metric('Billed today', rs(o.sales), (o.bills ? `${o.bills} paid ${o.bills === 1 ? 'bill' : 'bills'}, average ${rs(o.average)}` : 'No paid bills yet') + (o.free.bills ? ` · ${o.free.bills} no-charge` : '')),
+        metric('Money received', rs(cash + upi + card), `Cash ${rs(cash)} · UPI ${rs(upi)} · Card ${rs(card)}`),
+        metric('Expenses today', rs(o.spent), 'Paid from the drawer')),
+      h('div', { class: 'split' },
+        h('div', { class: 'card' }, h('h2', {}, 'Sales, last seven days'), h('p', { class: 'muted' }, `Average of the six days before today: ${rs(average)}`),
+          h('div', { class: 'bars', 'aria-hidden': 'true' }, o.week.map((d, i) => h('div', { class: i === 6 ? 'today' : '', title: `${d.date}: ${rs(d.total)}, ${d.bills} bills` },
+            h('span', {}, d.total && (i === 6 || d.total === max) ? rs(d.total) : ''), h('p', {}, h('i', { style: `height:${(d.total / max) * 100}%` })), h('span', {}, i === 6 ? 'Today' : weekday(d.date))))),
+          h('details', {}, h('summary', { id: 'week-table' }, 'Show as a table'), table(['Date', 'Bills', 'Sales'], o.week.map(d => [d.date, d.bills, rs(d.total)])))),
+        h('div', { class: 'card' }, h('h2', {}, 'To review'),
+          review('Tables', `${o.floor.occupied} of ${o.floor.tables} occupied · ${o.floor.ready} ready · ${o.floor.waiting} waiting for approval`, '#floor'),
+          review('Cash drawer', drawer, '#floor'),
+          review('Customer dues', o.dues.customers ? `${rs(o.dues.amount)} from ${o.dues.customers} ${o.dues.customers === 1 ? 'customer' : 'customers'}` : 'Nothing owed', '#dues'),
+          review('Stock', o.low.length ? `Low: ${o.low.join(', ')}` : 'Nothing marked low', '#stock'),
+          review('Given away today', `Discounts ${rs(o.discounts)} · ${o.free.bills} no-charge (${rs(o.free.value)}) · ${o.cancelled} cancelled`, '#reports'))),
+      h('div', { class: 'card' }, h('h2', {}, 'Selling today'), o.top.length ? table(['Item', 'Sold'], o.top.map(i => [i.name, i.qty])) : h('p', { class: 'muted' }, 'Nothing billed yet today.')));
+  });
+  const draw = async () => {
+    const o = await api('/api/overview');
+    const next = JSON.stringify(o);
+    if (next !== seen) { seen = next; paint(o); }
+  };
+  await draw();
+  every(15000, draw);
+}
+
 /* ---------- sell ---------- */
 async function sell() {
   const floor = me.role !== 'captain';
   let menu = await api('/api/menu'), tables = [], orders = [], calls = [];
-  let cat = 0, search = '', type = 'dine', tableId = null, orderId = null, cart = [], guests = '', byPhone = false;
+  let cat = 0, search = '', type = pick?.type || 'dine', tableId = pick?.table_id || null, orderId = pick?.order_id || null, cart = [], guests = '', byPhone = false;
+  pick = null;
   const guest = { name: '', phone: '', address: '' };
 
   const current = () => orders.find(o => o.status === 'open' && (type === 'dine' ? !!tableId && o.table_id === tableId : o.id === orderId));
@@ -169,17 +299,22 @@ async function sell() {
           h('button', { class: 'grow', onclick: kitchen }, 'Send to kitchen'),
           floor && h('button', { class: 'primary grow', onclick: pay }, 'Bill'))));
 
-    const focus = document.activeElement?.id === 'search';
+    const focus = document.activeElement?.id;
     show(called.length ? h('div', { class: 'row' }, called) : null, pending,
       h('div', { class: 'sell' },
         h('section', {},
           h('div', { class: 'row' }, h('input', { id: 'search', class: 'grow', placeholder: 'Search the menu', 'aria-label': 'Search the menu', value: search, oninput: e => { search = e.target.value; draw(); } })),
-          h('div', { class: 'row' }, [{ id: 0, name: 'All' }, ...menu.categories].map(c => h('button', { class: cat === c.id ? 'on' : '', onclick: () => { cat = c.id; draw(); } }, c.name))),
+          // past a dozen categories, buttons push the menu off the screen
+          h('div', { class: 'row' }, menu.categories.length > 12
+            ? h('select', { id: 'category', class: 'grow', 'aria-label': 'Menu category', value: cat, onchange: e => { cat = Number(e.target.value); draw(); } },
+              [{ id: 0, name: 'All categories' }, ...menu.categories].map(c => h('option', { value: c.id }, c.name)))
+            : [{ id: 0, name: 'All' }, ...menu.categories].map(c => h('button', { class: cat === c.id ? 'on' : '', onclick: () => { cat = c.id; draw(); } }, c.name))),
           h('div', { class: 'items' }, found.map(i => h('button', { class: `item${i.veg ? '' : ' nonveg'}`, onclick: async () => { const l = await chooseItem(i); if (l) { cart.push(l); draw(); } } },
             i.photo && h('img', { class: 'thumb', src: i.photo, alt: '' }), h('span', {}, i.name), h('b', {}, i.variations.length ? `from ${rs(Math.min(...i.variations.map(v => v.price)))}` : rs(i.price))))),
           !menu.items.length && h('p', { class: 'muted' }, 'The menu is empty. Add categories and items under Manage.')),
         ticket));
-    if (focus) { const s = $('#search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+    if (focus === 'search') { const s = $('#search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+    if (focus === 'category') $('#category')?.focus();
   }
 
   await reload();
@@ -189,47 +324,76 @@ async function sell() {
     const [t, o, c] = await Promise.all([api('/api/tables'), api('/api/orders'), api('/api/calls')]);
     const next = JSON.stringify([t, o, c]);
     const el = document.activeElement; // draw() keeps the search box focused, so only other fields hold it back
-    if (next !== seen && (el?.id === 'search' || !['INPUT', 'SELECT'].includes(el?.tagName))) { seen = next; [tables, orders, calls] = [t, o, c]; draw(); }
+    if (next !== seen && (['search', 'category'].includes(el?.id) || !['INPUT', 'SELECT'].includes(el?.tagName))) { seen = next; [tables, orders, calls] = [t, o, c]; draw(); }
   });
 }
 
+// after a refusal the same dialog comes back with what was typed, not an empty screen
+const alert = message => h('p', { class: 'note', role: 'alert' }, message);
+const kept = (fields, typed) => fields.map(f => ({ ...f, value: typed?.[f.name] ?? f.value }));
+const fixable = e => { if (![400, 403, 429].includes(e.status)) throw e; return alert(e.message); };
+
 async function payDialog(orderId) {
   let { order, subtotal, total } = await api(`/api/orders/${orderId}`);
-  const first = await ask(`Bill · ${rs(total)}`, [
-    { name: 'discount', label: `Discount in ₹ (before tax, up to ${rs(subtotal)})`, type: 'number', value: 0 },
-    { name: 'phone', label: 'Customer phone (for loyalty and e-bill)', value: order.customer_phone || '' }, { name: 'name', label: 'Customer name', value: order.customer_name || '' },
-  ], 'Next');
-  if (!first) return null;
-  const discount = paise(first.discount);
-  total = (await api(`/api/orders/${orderId}?discount=${discount}`)).total;
+  let first, discount = 0, refused = null;
+  for (;;) {
+    first = await ask(`Bill · ${rs(total)}`, kept([
+      { name: 'discount', label: `Discount in ₹ (before tax, up to ${rs(subtotal)})`, type: 'number', value: 0 },
+      { name: 'phone', label: 'Customer phone (for loyalty, e-bill and pay later)', value: order.customer_phone || '' }, { name: 'name', label: 'Customer name', value: order.customer_name || '' },
+      { name: 'nc', label: 'No charge (complimentary)', type: 'checkbox' },
+    ], first), 'Next', refused);
+    if (!first) return null;
+    if (first.nc) break;
+    discount = paise(first.discount);
+    try {
+      const after = (await api(`/api/orders/${orderId}?discount=${discount}`)).total;
+      if (!discount || after) { total = after; break; }
+      refused = alert('To give it free, tick No charge.');
+    } catch (e) { refused = fixable(e); }
+  }
+  const save = body => api(`/api/orders/${orderId}/bill`, { ...body, phone: first.phone, name: first.name });
+  const done = async (bill, note = '') => {
+    printKot(order, bill.kot);
+    await billDialog(bill.uid, note, first.phone || order.customer_phone);
+    return bill;
+  };
+  if (first.nc) {
+    let why = null;
+    for (refused = null; ;) {
+      why = await ask('No charge bill', [{ name: 'reason', label: 'Why is there no charge?', required: true, value: why?.reason },
+        ...(me.role === 'owner' ? [] : [{ name: 'owner_pin', label: 'Owner’s PIN', type: 'password', required: true }])], 'Save bill', refused);
+      if (!why) return null;
+      try { return done(await save({ nc: true, ...why })); } catch (e) { refused = fixable(e); }
+    }
+  }
   const phone = first.phone || order.customer_phone;
   const customer = phone ? await api(`/api/customer?phone=${encodeURIComponent(phone)}`) : {};
-  const modes = ['cash', 'card', 'upi', ...(customer.wallet ? ['wallet'] : []), ...(customer.points ? ['points'] : [])];
+  const modes = ['cash', 'card', 'upi', ...(customer.wallet ? ['wallet'] : []), ...(customer.points ? ['points'] : []), ...(phone ? ['due'] : [])];
   const upi = me.settings.upi_id && `upi://pay?pa=${encodeURIComponent(me.settings.upi_id)}&pn=${encodeURIComponent(me.settings.name)}&am=${(total / 100).toFixed(2)}&cu=INR`;
   const fields = [
-    { name: 'full', label: `Paid ${rs(total)} exactly by`, type: 'select', options: [{ value: '', label: 'Choose…' }, { value: 'cash', label: 'Cash' }, { value: 'upi', label: 'UPI' }, { value: 'card', label: 'Card' }] },
+    { name: 'full', label: `Paid ${rs(total)} exactly by`, type: 'select', options: [{ value: '', label: 'Choose…' }, { value: 'cash', label: 'Cash' }, { value: 'upi', label: 'UPI' }, { value: 'card', label: 'Card' }, ...(phone ? [{ value: 'due', label: 'On account, pays later' }] : [])] },
     ...modes.map(m => ({
       name: m, type: 'number',
-      label: m === 'cash' ? 'Cash received' : m === 'wallet' ? `Wallet (has ${rs(customer.wallet)})` : m === 'points' ? `Points in ₹ (has ${rs(customer.points * me.point_value)})` : m.toUpperCase(),
+      label: m === 'due' ? 'Put on account ₹ (pays later)' : m === 'cash' ? 'Cash received' : m === 'wallet' ? `Wallet (has ${rs(customer.wallet)})` : m === 'points' ? `Points in ₹ (has ${rs(customer.points * me.point_value)})` : m.toUpperCase(),
     })),
   ];
-  let values, payments, missing = null;
-  do {
-    values = await ask(`Take ${rs(total)}`, fields, 'Save bill', missing,
+  let values, missing = null;
+  for (;;) {
+    values = await ask(`Take ${rs(total)}`, kept(fields, values), 'Save bill', missing,
       (customer.wallet || customer.points) && ['qr', 'kiosk'].includes(order.source) ? h('p', { class: 'note' }, `The customer typed the number ${phone} themselves. Check it is theirs before using the wallet or points.`) : null,
       h('p', { class: 'muted' }, 'For an exact payment, choose how they paid. For change or a split, fill in the boxes instead.'),
+      !phone && h('p', { class: 'muted' }, 'To pay later, press Close, then Bill, and enter the customer’s phone.'),
       upi && h('div', { class: 'center' }, qr(upi), h('div', { class: 'muted' }, 'UPI: check your phone for the money before saving')));
     if (!values) return null;
-    payments = paid(values, modes, total);
-    missing = h('p', { class: 'note', role: 'alert' }, 'Not saved. Choose how they paid, or fill in a box.');
-  } while (!payments);
-  const extra = payments.reduce((s, p) => s + p.amount, 0) - total;
-  const cash = payments.find(p => p.mode === 'cash');
-  if (extra > 0 && cash && cash.amount >= extra) cash.amount -= extra;
-  const bill = await api(`/api/orders/${orderId}/bill`, { discount, payments: payments.filter(p => p.amount > 0), phone: first.phone, name: first.name });
-  printKot(order, bill.kot);
-  await billDialog(bill.uid, extra > 0 ? `Change to give: ${rs(extra)}` : '', phone);
-  return bill;
+    const payments = paid(values, modes, total);
+    if (!payments) { missing = alert('Not saved. Choose how they paid, or fill in a box.'); continue; }
+    const extra = payments.reduce((s, p) => s + p.amount, 0) - total;
+    // change handed back while the rest goes on account would leave a debt that was already paid
+    if (extra > 0 && payments.some(p => p.mode === 'due')) { missing = alert('Not saved. Together these come to more than the bill. Put only the unpaid part on account.'); continue; }
+    const cash = payments.find(p => p.mode === 'cash');
+    if (extra > 0 && cash && cash.amount >= extra) cash.amount -= extra;
+    try { return done(await save({ discount, payments: payments.filter(p => p.amount > 0) }), extra > 0 ? `Change to give: ${rs(extra)}` : ''); } catch (e) { missing = fixable(e); }
+  }
 }
 
 async function billDialog(uid, note = '', phone = '') {
@@ -286,13 +450,46 @@ async function bills(date = day()) {
   const rows = await api(`/api/bills?date=${date}`);
   show(h('h1', {}, 'Bills'), h('div', { class: 'row' }, h('input', { type: 'date', value: date, 'aria-label': 'Date', onchange: e => bills(e.target.value) })),
     h('div', { class: 'card' }, table(['Bill', 'Time', 'Type', 'Staff', 'Total', ''], rows.map(b => [`${b.fy}/${b.number}`, b.created_at.slice(11, 16), b.type, b.user,
-      h('span', {}, rs(b.total), ' ', b.cancel_reason && h('span', { class: 'badge bad' }, `cancelled: ${b.cancel_reason}`)),
+      h('span', {}, rs(b.total), ' ', /"mode":"nc"/.test(b.payments) && h('span', { class: 'badge' }, 'no charge'), /"mode":"due"/.test(b.payments) && h('span', { class: 'badge' }, 'on account'), ' ', b.cancel_reason && h('span', { class: 'badge bad' }, `cancelled: ${b.cancel_reason}`)),
       h('div', { class: 'row' }, h('button', { onclick: run(() => billDialog(b.uid)) }, 'View'),
         me.role === 'owner' && !b.cancel_reason && h('button', { class: 'danger', onclick: run(async () => {
           const v = await ask(`Cancel bill ${b.fy}/${b.number}`, [{ name: 'reason', label: 'Reason', required: true }], 'Cancel the bill',
             h('p', { class: 'muted' }, 'The bill stays on record. Its order reopens so you can bill it again.'));
           if (v) { await api(`/api/bills/${b.uid}/cancel`, v); await bills(date); }
         }) }, 'Cancel'))]))));
+}
+
+/* ---------- customer dues ---------- */
+const retries = {}; // one id per collection until it is saved, so a lost reply cannot count the money twice
+
+async function duesPage() {
+  const { owed, bills, collections } = await api('/api/dues');
+  for (const k of Object.keys(retries)) delete retries[k]; // the page now shows what was saved, so anything typed next is new
+  const collect = b => run(async () => {
+    const v = await ask(`Collect from ${b.name || b.phone}`, [{ name: 'amount', label: `Amount ₹ (owes ${rs(b.owed)})`, type: 'number', value: b.owed / 100, required: true }, MONEY_MODE], 'Record');
+    if (!v) return;
+    const key = `${b.uid}:${b.owed}:${v.amount}:${v.mode}`;
+    await api(`/api/dues/${b.uid}/collect`, { amount: paise(v.amount), mode: v.mode, request: (retries[key] ||= newId()) });
+    delete retries[key];
+    await duesPage();
+  });
+  const reverse = c => run(async () => {
+    const v = await ask(`Reverse ${rs(c.amount)} from ${c.name}`, [{ name: 'reason', label: 'Reason', required: true }], 'Reverse',
+      h('p', { class: 'muted' }, 'Both entries stay on record, and the amount is owed again.'));
+    if (v) { await api(`/api/collections/${c.id}/reverse`, v); await duesPage(); }
+  });
+  show(h('h1', {}, 'Customer dues'),
+    h('p', { class: 'total' }, `${rs(owed)} still to collect`),
+    h('div', { class: 'card' }, bills.length ? bills.map(b => h('div', { class: 'review' },
+      h('div', { class: 'grow' }, h('b', {}, `${b.name} ${b.phone}`), h('div', { class: 'muted' }, `Bill ${b.fy}/${b.number} · ${b.created_at.slice(0, 10)} · total ${rs(b.total)}`)),
+      h('strong', {}, `Owes ${rs(b.owed)}`),
+      h('button', { onclick: collect(b) }, 'Collect'), h('button', { onclick: run(() => billDialog(b.uid)) }, 'View'),
+      h('a', { href: whatsapp(b.phone, `${me.settings.name}: ${rs(b.owed)} is pending on bill ${b.fy}/${b.number}.`), target: '_blank', rel: 'noopener' }, 'WhatsApp')))
+      : h('p', { class: 'muted' }, 'Nobody owes anything. To put a bill on account, give the customer’s phone number when billing.')),
+    collections.length > 0 && h('div', { class: 'card' }, h('h2', {}, 'Recent collections'), collections.map(c => h('div', { class: 'review' },
+      h('div', { class: 'grow' }, h('b', {}, c.name), h('div', { class: 'muted' }, `Bill ${c.fy}/${c.number} · ${c.created_at.slice(0, 16).replace('T', ' ')} · ${c.mode} · by ${c.user}`)),
+      h('strong', {}, rs(c.amount)),
+      c.reversed ? h('span', { class: 'badge bad' }, 'reversed') : me.role === 'owner' && h('button', { class: 'danger', onclick: reverse(c) }, 'Reverse')))));
 }
 
 /* ---------- stock and expenses ---------- */
@@ -348,10 +545,7 @@ async function stockPage() {
           p.status === 'ordered' && h('button', { class: 'danger', onclick: after(() => api(`/api/purchases/${p.id}/cancel`, {})) }, 'Cancel'),
           p.status === 'received' && !p.paid && h('button', { onclick: enterBill(p) }, p.amount ? 'Change bill' : 'Enter bill'),
           p.amount > p.paid && h('button', { onclick: payVendor(p) }, 'Pay'))]))),
-    h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Expenses'), h('button', { onclick: run(async () => {
-      const v = await ask('New expense', [{ name: 'note', label: 'What for', required: true }, { name: 'amount', label: 'Amount ₹', type: 'number', required: true }]);
-      if (v) { await api('/api/expenses', { note: v.note, amount: paise(v.amount) }); await stockPage(); }
-    }) }, 'Add expense')), table(['When', 'What', 'By', 'Amount'], expenses.map(e => [e.created_at.replace('T', ' '), e.note, e.user, rs(e.amount)]))));
+    h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Expenses'), h('button', { onclick: newExpense(stockPage) }, 'Add expense')), table(['When', 'What', 'By', 'Amount'], expenses.map(e => [e.created_at.replace('T', ' '), e.note, e.user, rs(e.amount)]))));
 }
 
 /* ---------- customers, loyalty, marketing, feedback ---------- */
@@ -364,7 +558,7 @@ async function customers(filter = 'all', message = `Hello {name}, we miss you at
     h('div', { class: 'card' },
       h('div', { class: 'row' }, [['all', 'Everyone'], ['quiet', 'Not seen in 30 days'], ['birthday', 'Birthday this month']].map(([k, l]) => h('button', { class: filter === k ? 'on' : '', onclick: () => customers(k, $('#msg').value) }, l))),
       h('label', {}, 'WhatsApp message ({name} is replaced)', h('input', { id: 'msg', value: message })),
-      table(['Name', 'Phone', 'Visits', 'Points', 'Wallet', ''], rows.map(c => [c.name, c.phone, c.visits, c.points, rs(c.wallet),
+      table(['Name', 'Phone', 'Visits', 'Points', 'Wallet', 'Owes', ''], rows.map(c => [c.name, c.phone, c.visits, c.points, rs(c.wallet), c.owes ? rs(c.owes) : '—',
         h('div', { class: 'row' },
           h('button', { onclick: () => window.open(whatsapp(c.phone, $('#msg').value.replaceAll('{name}', c.name)), '_blank', 'noopener') }, 'WhatsApp'),
           h('button', { onclick: run(async () => {
@@ -395,7 +589,7 @@ async function bookings() {
 
 /* ---------- reports ---------- */
 async function reports(name = 'summary', from = day(), to = day()) {
-  const names = { summary: 'Day summary', bills: 'All bills', items: 'Items sold', categories: 'Categories', daily: 'By date', hourly: 'By hour', staff: 'By staff', types: 'By order type', sources: 'By source', gst: 'GST', stock: 'Stock movement', customers: 'Top customers', outlets: 'Outlets (head office)' };
+  const names = { summary: 'Day summary', bills: 'All bills', items: 'Items sold', categories: 'Categories', daily: 'By date', hourly: 'By hour', staff: 'By staff', types: 'By order type', sources: 'By source', gst: 'GST', ledger_cash: 'Ledger: cash', ledger_upi: 'Ledger: UPI', ledger_card: 'Ledger: card', ledger_due: 'Ledger: customer dues', stock: 'Stock movement', customers: 'Top customers', outlets: 'Outlets (head office)' };
   const data = await api(`/api/report/${name}?from=${from}&to=${to}`);
   const link = q => `/api/report/${q}${q.includes('?') ? '&' : '?'}from=${from}&to=${to}`;
   const answer = h('div');
@@ -488,7 +682,8 @@ async function settings() {
 
 /* ---------- shell ---------- */
 const PAGES = {
-  sell: ['Sell', sell, ['owner', 'cashier', 'captain']], kitchen: ['Kitchen', kitchen, ['owner', 'cashier', 'captain', 'kitchen']], bills: ['Bills', bills, ['owner', 'cashier']],
+  overview: ['Overview', overviewPage, ['owner']], floor: ['Tables', floorPage, ['owner', 'cashier', 'captain']],
+  sell: ['Sell', sell, ['owner', 'cashier', 'captain']], kitchen: ['Kitchen', kitchen, ['owner', 'cashier', 'captain', 'kitchen']], bills: ['Bills', bills, ['owner', 'cashier']], dues: ['Dues', duesPage, ['owner', 'cashier']],
   bookings: ['Bookings', bookings, ['owner', 'cashier', 'captain']], delivery: ['Delivery', deliveries, ['owner', 'cashier', 'captain']], stock: ['Stock', stockPage, ['owner', 'cashier']], customers: ['Customers', customers, ['owner', 'cashier']],
   reports: ['Reports', reports, ['owner', 'cashier']], manage: ['Manage', manage, ['owner']], settings: ['Settings', settings, ['owner']],
 };
@@ -500,6 +695,7 @@ async function route() {
   const allowed = Object.entries(PAGES).filter(([, p]) => p[2].includes(me.role));
   const key = allowed.find(([k]) => `#${k}` === location.hash)?.[0] || allowed[0][0];
   for (const a of document.querySelectorAll('nav a')) a.classList.toggle('on', a.hash === `#${key}`);
+  document.querySelector('nav a.on')?.scrollIntoView({ block: 'nearest', inline: 'center' }); // on a phone the menu scrolls sideways
   show(h('p', { class: 'muted' }, 'Loading…'));
   await run(PAGES[key][1])();
 }
@@ -507,7 +703,7 @@ async function route() {
 async function start() {
   try { me = await api('/api/me'); } catch { return signIn(); }
   document.body.replaceChildren(
-    h('nav', {}, h('b', {}, me.settings.name), Object.entries(PAGES).filter(([, p]) => p[2].includes(me.role)).map(([k, p]) => h('a', { href: `#${k}` }, p[0])),
+    h('nav', {}, h('b', {}, h('img', { src: '/bean.svg', alt: '' }), me.settings.name),Object.entries(PAGES).filter(([, p]) => p[2].includes(me.role)).map(([k, p]) => h('a', { href: `#${k}` }, p[0])),
       h('button', { onclick: run(async () => { await api('/api/logout', {}); me = null; await signIn(); }) }, `Sign out ${me.name}`)),
     main);
   await route();

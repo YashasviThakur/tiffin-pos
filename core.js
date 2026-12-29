@@ -1,6 +1,7 @@
 // Business rules: orders, kitchen tickets, bills, stock, loyalty. Every write that must be all-or-nothing runs in tx().
 import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { calcBill, financialYear } from './money.js';
+import { putOnAccount, cancelDue } from './books.js';
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -238,7 +239,7 @@ export function topUp(db, customerId, amount, user, mode = 'cash') {
   });
 }
 
-export const PAY_MODES = ['cash', 'card', 'upi', 'wallet', 'points'];
+export const PAY_MODES = ['cash', 'card', 'upi', 'wallet', 'points', 'due'];
 
 const billFor = (lines, discount) => { try { return calcBill(lines, discount); } catch (e) { return bad(e.message); } };
 
@@ -247,12 +248,18 @@ export function preview(db, id, discount = 0) {
   return { order, ...billFor(order.lines, discount) };
 }
 
-export function createBill(db, orderId, body, user) {
+/** `approvedBy` is the owner who allowed a bill that takes no money: the signed-in owner, or one whose PIN was entered. */
+export function createBill(db, orderId, body, user, approvedBy = user.role === 'owner' ? user.name : null) {
   return tx(db, () => {
     const order = openOrder(db, orderId);
     if (!order.lines.length) bad('Nothing to bill');
-    const sum = billFor(order.lines, int(body.discount ?? 0, 'Discount'));
-    const payments = (body.payments || []).map(p => ({
+    const free = body.nc === true;
+    if (free && !text(body.reason)) bad('Say why there is no charge');
+    const sum = billFor(order.lines, free ? order.lines.reduce((s, l) => s + l.price * l.qty, 0) : int(body.discount ?? 0, 'Discount'));
+    // one way to give a bill free, so there is always a reason and an approver on record
+    if (!free && sum.discount && !sum.total) bad('Use No charge for a free bill');
+    if (free && !approvedBy) bad('A bill with no charge needs the owner', 403);
+    const payments = free ? [{ mode: 'nc', amount: 0 }] : (body.payments || []).map(p => ({
       mode: PAY_MODES.includes(p.mode) ? p.mode : bad('Unknown payment mode'),
       amount: int(p.amount, 'Payment', 1, 1e9),
     }));
@@ -274,6 +281,9 @@ export function createBill(db, orderId, body, user) {
       audit(db, user.name, 'wallet_spend', { customer: customerId, mode, amount, uid });
       earning -= amount;
     }
+    const onAccount = payments.filter(p => p.mode === 'due').reduce((s, p) => s + p.amount, 0);
+    if (onAccount && !customerId) bad("Add the customer's phone number to put this on account");
+    earning -= onAccount; // no points for money not yet paid
     const earned = customerId ? Math.floor((earning * Number(setting(db, 'loyalty_percent', '0'))) / 100 / pointValue) : 0;
     if (earned > 0) addLedger(db, customerId, 'points', earned, uid, user.name);
 
@@ -286,13 +296,18 @@ export function createBill(db, orderId, body, user) {
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(uid, fy, number, order.id, order.type, order.source, sum.subtotal, sum.discount, sum.tax, sum.round_off, sum.total,
       JSON.stringify(lines), JSON.stringify(payments), customerId, customer ? `${customer.name} ${customer.phone}` : '', user.name, now(date));
     db.prepare("UPDATE orders SET status='billed', customer_id=? WHERE id=?").run(customerId, order.id);
+    if (onAccount) {
+      putOnAccount(db, customerId, uid, onAccount, user);
+      audit(db, user.name, 'on_account', { bill: `${fy}/${number}`, customer: customerId, amount: onAccount });
+    }
 
     // shortcut: a recipe is per item, so a large size uses the same stock as a small one; add recipes per variation if that matters.
     const move = db.prepare("INSERT INTO stock_moves (ingredient_id,qty,reason,ref,user,created_at) VALUES (?,?,'sale',?,?,?)");
     for (const l of order.lines)
       for (const r of db.prepare('SELECT * FROM recipes WHERE item_id=? AND active=1').all(l.item_id))
         move.run(r.ingredient_id, -r.qty * l.qty, uid, user.name, now());
-    if (sum.discount) audit(db, user.name, 'discount', { bill: `${fy}/${number}`, discount: sum.discount });
+    if (free) audit(db, user.name, 'no_charge', { bill: `${fy}/${number}`, value: sum.subtotal, reason: text(body.reason), approved_by: approvedBy });
+    else if (sum.discount) audit(db, user.name, 'discount', { bill: `${fy}/${number}`, discount: sum.discount });
     return { ...getBill(db, uid), kot };
   });
 }
@@ -316,6 +331,7 @@ export function cancelBill(db, uid, reason, user) {
     const { table_id } = db.prepare('SELECT table_id FROM orders WHERE id=?').get(bill.order_id);
     if (table_id && db.prepare("SELECT 1 FROM orders WHERE table_id=? AND status='open'").get(table_id))
       bad('That table has a running order. Bill or void it first, then cancel this bill.', 409);
+    cancelDue(db, bill.uid, user);
     db.prepare('INSERT INTO bill_cancels (bill_uid,reason,user,created_at) VALUES (?,?,?,?)').run(bill.uid, text(reason), user.name, now());
     db.prepare(`INSERT INTO stock_moves (ingredient_id,qty,reason,ref,user,created_at)
       SELECT ingredient_id,-qty,'bill_cancel',ref,?,? FROM stock_moves WHERE ref=? AND reason='sale'`).run(user.name, now(), bill.uid);

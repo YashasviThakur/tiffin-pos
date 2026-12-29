@@ -4,7 +4,7 @@ import { mkdirSync, existsSync, readdirSync, rmSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path';
 import { today } from './core.js';
 
-const APPEND_ONLY = ['bills', 'bill_cancels', 'audit', 'stock_moves', 'ledger'];
+const APPEND_ONLY = ['bills', 'bill_cancels', 'audit', 'stock_moves', 'ledger', 'dues'];
 
 export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -39,6 +39,10 @@ export function openDb(file) {
     CREATE TABLE IF NOT EXISTS purchases (id INTEGER PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id), lines TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ordered' CHECK (status IN ('ordered','received','cancelled')), bill_no TEXT NOT NULL DEFAULT '', amount INTEGER NOT NULL DEFAULT 0, paid INTEGER NOT NULL DEFAULT 0, user TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY, bill_uid TEXT UNIQUE, rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5), comment TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, table_id INTEGER NOT NULL, reason TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS dues (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), bill_uid TEXT NOT NULL REFERENCES bills(uid), amount INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT '', reverses INTEGER UNIQUE, request TEXT UNIQUE, user TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS shifts (id INTEGER PRIMARY KEY, opened_at TEXT NOT NULL, opened_by TEXT NOT NULL, opening INTEGER NOT NULL, baseline INTEGER NOT NULL, closed_at TEXT, closed_by TEXT, counted INTEGER, expected INTEGER, note TEXT NOT NULL DEFAULT '');
+    CREATE TRIGGER IF NOT EXISTS shifts_closed_no_update BEFORE UPDATE ON shifts WHEN OLD.closed_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a closed shift cannot change'); END;
+    CREATE TRIGGER IF NOT EXISTS shifts_no_delete BEFORE DELETE ON shifts BEGIN SELECT RAISE(ABORT, 'shifts are kept'); END;
     CREATE TABLE IF NOT EXISTS synced (what TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS hq_bills (uid TEXT PRIMARY KEY, outlet TEXT NOT NULL, total INTEGER NOT NULL, created_at TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
   `);

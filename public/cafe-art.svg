@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 490">
+<defs><clipPath id="arch"><path d="M80 407V211a190 190 0 1 1 380 0v196Z"/></clipPath></defs>
+<g clip-path="url(#arch)">
+<path fill="#f2b978" d="M0 0h540v440H0z"/><circle cx="319" cy="158" r="91" fill="#fbe6aa"/>
+<path fill="#d98b53" d="M0 220Q125 110 286 215T540 171V408H0Z"/>
+<path fill="#ad6040" d="M0 241Q149 338 295 220T540 237V410H0Z"/>
+<path fill="#8d5b3f" d="M0 310Q158 170 353 305T540 273V450H0Z"/>
+<path fill="#513628" d="M0 300Q172 389 332 300T540 290V430H0Z"/>
+<path d="M156 120q12-2 16 8 6-12 22-9m-6-21q8-3 14 6 6-10 14-7" stroke="#392953" stroke-width="3" fill="none"/></g>
+<g fill="#9ba282" stroke="#37251d" stroke-width="3"><path d="M129 360Q26 358 14 270q58-5 107 71Q50 197 102 156q55 63 27 180 9-130 71-120-2 91-71 144Z"/>
+<path d="M413 365q101-4 113-98-65 4-108 78 68-143 24-177-60 70-32 173-24-118-83-117 8 82 86 141Z"/></g>
+<path d="M117 349 49 298M125 343l-22-141M424 344l71-51M413 342l26-131" stroke="#37251d" stroke-width="3"/>
+<ellipse cx="270" cy="418" rx="228" ry="43" fill="#15122e"/>
+<ellipse cx="270" cy="398" rx="206" ry="42" fill="#c49979"/><ellipse cx="270" cy="391" rx="206" ry="38" fill="#fff2db"/>
+<ellipse cx="284" cy="395" rx="155" ry="24" fill="#a16848"/>
+<path d="M367 285c100-55 94 66 0 68" fill="none" stroke="#ffd9b2" stroke-width="27"/>
+<path d="M134 258Q135 405 260 405T386 258Z" fill="#fff6dc"/><path d="M183 271q-1 99 92 133 109 0 111-146" fill="#ffdcc1"/>
+<ellipse cx="260" cy="258" rx="126" ry="45" fill="#fff7e8"/><ellipse cx="260" cy="261" rx="112" ry="36" fill="#643028"/><ellipse cx="260" cy="264" rx="107" ry="31" fill="#bc6138"/>
+<g fill="#ffedc5"><path d="M260 286q-92-35-42-41-11 7 42 27 52-21 40-27 48 7-40 41M260 266q-58-30-15-24l15 7 15-7q45-6-15 24"/></g>
+<g stroke="#fff5db" fill="none" stroke-linecap="round" stroke-width="8"><path d="M236 206c14-29-32-31-8-68M269 204c28-45-48-65-2-113M301 202q-16-20 8-45"/></g>
+<g fill="#ffe9a4"><path d="M43 132q0 30-25 32 25 0 25 31 0-31 25-31-25-2-25-32M465 64q0 29-24 29 24 2 24 31 0-29 25-31-25 0-25-29"/></g></svg>

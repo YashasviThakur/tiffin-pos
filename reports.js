@@ -1,6 +1,7 @@
 // Reports over bills (cancelled ones excluded from money totals), CSV and Tally export.
 import { bad } from './core.js';
 import { calcBill, discountShares } from './money.js';
+import { moneyEntries, sumOf } from './books.js';
 
 const calcTaxes = b => calcBill(b.lines, b.discount).taxes;
 
@@ -33,22 +34,34 @@ export function report(db, name, from, to) {
     case 'summary': {
       const total = f => live.reduce((s, b) => s + f(b), 0);
       const paid = mode => total(b => b.payments.filter(p => p.mode === mode).reduce((s, p) => s + p.amount, 0));
-      const spent = db.prepare('SELECT COALESCE(SUM(amount),0) n FROM expenses WHERE substr(created_at,1,10) BETWEEN ? AND ?').get(from, to).n;
       const guests = db.prepare(`SELECT COALESCE(SUM(guests),0) n FROM orders WHERE id IN (SELECT order_id FROM bills
         WHERE substr(created_at,1,10) BETWEEN ? AND ? AND uid NOT IN (SELECT bill_uid FROM bill_cancels))`).get(from, to).n;
-      // money that moved through the till without being a sale
-      const moved = sql => db.prepare(`SELECT COALESCE(SUM(${sql} AND substr(created_at,1,10) BETWEEN ? AND ?`).get(from, to).n;
-      const topups = moved("amount),0) n FROM ledger WHERE ref='topup:cash'");
-      const vendors = moved("json_extract(detail,'$.amount')),0) n FROM audit WHERE action='vendor_payment' AND json_extract(detail,'$.mode')='cash'")
-        + moved("cost),0) n FROM stock_moves WHERE reason='purchase' AND ref=''");
+      const entries = moneyEntries(db, `${from}T00:00:00`, `${to}T23:59:59`);
+      const of = (kind, account) => sumOf(entries.filter(e => e.kind === kind), account);
+      const out = kind => -entries.filter(e => e.kind === kind).reduce((s, e) => s + e.amount, 0);
+      const free = live.filter(b => b.payments.some(p => p.mode === 'nc'));
       return table(['Measure', 'Value'], [
         ['Bills', live.length], ['Guests served', guests], ['Sales (with tax)', rupees(total(b => b.total))], ['Before tax', rupees(total(b => b.subtotal - b.discount))],
-        ['Tax', rupees(total(b => b.tax))], ['Discounts', rupees(total(b => b.discount))],
+        ['Tax', rupees(total(b => b.tax))], ['Discounts', rupees(total(b => (free.includes(b) ? 0 : b.discount)))],
+        ['No-charge bills', free.length], ['No-charge value before tax', rupees(free.reduce((s, b) => s + b.subtotal, 0))],
         ...['cash', 'card', 'upi', 'wallet', 'points'].map(m => [`Paid by ${m}`, rupees(paid(m))]),
-        ['Expenses', rupees(spent)], ['Wallet top-ups in cash', rupees(topups)], ['Paid to vendors in cash', rupees(vendors)],
-        ['Cash expected in drawer', rupees(paid('cash') + topups - spent - vendors)],
+        ['Put on account', rupees(paid('due'))], ...['cash', 'card', 'upi'].map(m => [`Dues collected by ${m}`, rupees(of('collection', m))]),
+        ['Expenses', rupees(out('expense'))], ['Wallet top-ups in cash', rupees(of('topup', 'cash'))], ['Paid to vendors in cash', rupees(-of('vendor', 'cash'))],
+        ['Cash in less cash out', rupees(sumOf(entries, 'cash'))], // no opening cash: the shift count has that
         ['Cancelled bills', all.length - live.length], ['Cancelled amount', rupees(all.filter(b => b.cancel_reason).reduce((s, b) => s + b.total, 0))],
       ]);
+    }
+    case 'ledger_cash': case 'ledger_card': case 'ledger_upi': case 'ledger_due': {
+      const account = name.slice(7), owed = account === 'due';
+      const all = moneyEntries(db, '0', `${to}T23:59:59`).filter(e => e.account === account);
+      // money owed carries over from earlier days; the cash, card and UPI columns start from the first day chosen
+      let balance = owed ? all.filter(e => e.at < from).reduce((s, e) => s + e.amount, 0) : 0;
+      const rows = owed ? [['', 'Owed before this period', '', '', rupees(balance)]] : [];
+      for (const e of all.filter(x => x.at >= from)) {
+        balance += e.amount;
+        rows.push([e.at.slice(0, 16).replace('T', ' '), e.what, e.amount > 0 ? rupees(e.amount) : '', e.amount < 0 ? rupees(-e.amount) : '', rupees(balance)]);
+      }
+      return table(owed ? ['When', 'Particulars', 'Added', 'Collected', 'Still owed'] : ['When', 'Particulars', 'In', 'Out', 'Net'], rows);
     }
     case 'items': return table(['Item', 'Qty', 'Amount before tax'], group(soldLines, l => l.name, (o, l) => { plus(o, 'q', l.qty); plus(o, 't', l.net); })
       .sort((a, b) => b[1].q - a[1].q).map(([k, o]) => [k, o.q, rupees(o.t)]));
@@ -92,11 +105,11 @@ export function csv({ columns, rows }) {
 
 const xml = s => String(s).replace(/[<>&'"]/g, c => `&#${c.charCodeAt(0)};`);
 
-/** Sales vouchers for Tally import. Ledger names: Cash, Card, UPI, Wallet, Points, Sales, CGST, SGST, Round Off. */
+/** Sales vouchers for Tally import. Ledger names: Cash, Card, UPI, Wallet, Points, Customer Dues, Sales, CGST, SGST, Round Off. */
 export function tallyXml(db, from, to) {
-  const names = { cash: 'Cash', card: 'Card', upi: 'UPI', wallet: 'Wallet', points: 'Points' };
+  const names = { cash: 'Cash', card: 'Card', upi: 'UPI', wallet: 'Wallet', points: 'Points', due: 'Customer Dues' };
   const entry = (ledger, paise, debit) => `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${ledger}</LEDGERNAME><ISDEEMEDPOSITIVE>${debit ? 'Yes' : 'No'}</ISDEEMEDPOSITIVE><AMOUNT>${rupees(debit ? -paise : paise)}</AMOUNT></ALLLEDGERENTRIES.LIST>`;
-  const vouchers = bills(db, from, to).filter(b => !b.cancel_reason).map(b => {
+  const vouchers = bills(db, from, to).filter(b => !b.cancel_reason && b.total > 0).map(b => {
     const taxes = calcTaxes(b);
     const sum = k => taxes.reduce((s, t) => s + t[k], 0);
     return `<TALLYMESSAGE><VOUCHER VCHTYPE="Sales" ACTION="Create"><DATE>${b.created_at.slice(0, 10).replaceAll('-', '')}</DATE><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>${xml(`${b.fy}/${b.number}`)}</VOUCHERNUMBER>`

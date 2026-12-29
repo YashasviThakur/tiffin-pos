@@ -87,7 +87,7 @@ export function ask(title, fields, submit = 'Save', ...extra) {
         h('h2', {}, title), extra,
         controls.map(({ f, input }) => h('label', { class: f.type === 'checkbox' ? 'check' : '' }, h('span', {}, f.label), input)),
         h('div', { class: 'row end' }, h('button', { type: 'button', onclick: () => finish(null) }, 'Close'), submit && h('button', { class: 'primary' }, submit))));
-    const finish = v => { dialog.remove(); done(v); };
+    const finish = v => { dialog.close(); dialog.remove(); done(v); }; // close() hands focus back to where it was
     dialog.addEventListener('cancel', () => finish(null));
     document.body.append(dialog);
     dialog.showModal();
@@ -136,7 +136,7 @@ export function receipt(bill, shop, link) {
       bill.taxes.filter(t => t.rate).flatMap(t => [row(`CGST ${t.rate / 2}%`, rs(t.cgst)), row(`SGST ${t.rate / 2}%`, rs(t.sgst))]),
       bill.round_off ? row('Round off', rs(bill.round_off)) : null,
       row('Total', rs(bill.total), 'grand'),
-      bill.payments.map(p => row(`Paid by ${p.mode}`, rs(p.amount)))),
+      bill.payments.map(p => p.mode === 'nc' ? row('No charge', 'complimentary') : row(p.mode === 'due' ? 'To be paid later' : `Paid by ${p.mode}`, rs(p.amount)))),
     h('p', {}, shop.bill_footer),
     link && h('div', { class: 'center' }, qr(link), h('p', {}, 'Scan for your e-bill and feedback')));
 }

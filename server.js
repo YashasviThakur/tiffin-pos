@@ -8,6 +8,8 @@ import { dirname, join, extname, resolve, sep } from 'node:path';
 import qrcode from 'qrcode-generator';
 import { openDb, backup } from './db.js';
 import * as core from './core.js';
+import * as books from './books.js';
+import { floor, overview } from './views.js';
 import { report, csv, tallyXml } from './reports.js';
 import { ask } from './ai.js';
 
@@ -257,8 +259,37 @@ function routes(db, file) {
   post('/api/calls/:id/done', FLOOR, ({ params: [id] }) => { db.prepare('UPDATE calls SET done=1 WHERE id=?').run(int(id, 'Call')); return { ok: true }; });
 
   // bills
-  post('/api/orders/:id/bill', CASH, ({ params: [id], body, user }) => core.createBill(db, id, body, user));
-  get('/api/bills', CASH, ({ query }) => db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.type, b.user, b.created_at, c.reason cancel_reason FROM bills b
+  // the owner's PIN typed at the counter counts as the owner; guesses are limited like sign-in, with their own count
+  const approver = (user, pin, req) => {
+    if (user.role === 'owner') return user.name;
+    if (!pin) return null;
+    const ip = clientIp(req), key = `${ip}:owner`;
+    pins.check(key);
+    if (!isLocal(ip)) accounts.check('owner');
+    const owner = db.prepare("SELECT name, pin_hash FROM users WHERE role='owner' AND active=1").all().find(o => core.checkPin(pin, o.pin_hash));
+    if (!owner) {
+      const device = pins.fail(key), everywhere = !isLocal(ip) && accounts.fail('owner');
+      if (device || everywhere) audit(db, user.name, 'pin_lock', { from: ip, everywhere, owner: true });
+      bad('Wrong owner PIN', 403);
+    }
+    pins.clear(key);
+    accounts.clear('owner');
+    return owner.name;
+  };
+  post('/api/orders/:id/bill', CASH, ({ params: [id], body, user, req }) => core.createBill(db, id, body, user, approver(user, body.owner_pin, req)));
+
+  // table board and owner overview
+  get('/api/floor', FLOOR, () => floor(db));
+  get('/api/overview', OWNER, () => overview(db));
+
+  // customer dues and the cash drawer count
+  get('/api/dues', CASH, () => books.dues(db));
+  post('/api/dues/:uid/collect', CASH, ({ params: [uid], body, user }) => books.collectDue(db, uid, body, user));
+  post('/api/collections/:id/reverse', OWNER, ({ params: [id], body, user }) => { books.reverseCollection(db, id, body.reason, user); return { ok: true }; });
+  get('/api/shift', CASH, () => books.shiftState(db));
+  post('/api/shift/open', CASH, ({ body, user }) => books.openShift(db, body, user));
+  post('/api/shift/close', CASH, ({ body, user }) => books.closeShift(db, body, user));
+  get('/api/bills', CASH, ({ query }) => db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.type, b.user, b.created_at, b.payments, c.reason cancel_reason FROM bills b
     LEFT JOIN bill_cancels c ON c.bill_uid=b.uid WHERE substr(b.created_at,1,10)=? ORDER BY b.id DESC`).all(query.get('date') || core.today()));
   post('/api/bills/:uid/cancel', OWNER, ({ params: [uid], body, user }) => core.cancelBill(db, uid, body.reason, user));
 
@@ -271,6 +302,7 @@ function routes(db, file) {
   });
   get('/api/customers', CASH, () => db.prepare(`SELECT c.*, (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE customer_id=c.id AND kind='points') points,
     (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE customer_id=c.id AND kind='wallet') wallet,
+    (SELECT COALESCE(SUM(amount),0) FROM dues WHERE customer_id=c.id) owes,
     (SELECT COUNT(*) FROM bills b WHERE b.customer_id=c.id AND b.uid NOT IN (SELECT bill_uid FROM bill_cancels)) visits,
     (SELECT MAX(created_at) FROM bills b WHERE b.customer_id=c.id AND b.uid NOT IN (SELECT bill_uid FROM bill_cancels)) last_visit
     FROM customers c WHERE active=1 ORDER BY c.id DESC LIMIT 2000`).all());
