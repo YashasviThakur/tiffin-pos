@@ -22,6 +22,20 @@ export async function api(path, body) {
   return data;
 }
 
+// A screen loads, draws and only then starts its refresh timer. Holding back the answer to a read for a
+// screen since left stops a slow one drawing over the new one. Saves always come back.
+export function screenReads(send) {
+  let visit = 0;
+  return {
+    leave: () => { visit++; },
+    api: async (path, body) => {
+      const mine = visit;
+      try { return await send(path, body); }
+      finally { if (body === undefined && mine !== visit) await new Promise(() => {}); }
+    },
+  };
+}
+
 export const rs = p => `₹${(p / 100).toLocaleString('en-IN', { minimumFractionDigits: p % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
 export const paise = v => Math.round(Number(v || 0) * 100);
 /** What was paid, from the amount boxes or the "paid in full by" choice. Null when neither says: never assume cash. */

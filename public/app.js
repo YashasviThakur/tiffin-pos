@@ -1,7 +1,8 @@
 // Staff screens: sell, kitchen, bills, stock, customers, bookings, reports, manage, settings.
-import { $, h, api, rs, paise, qr, toast, run, ask, chooseItem, printNode, receipt, newId, freshness, paid } from './common.js';
+import { $, h, api as send, screenReads, rs, paise, qr, toast, run, ask, chooseItem, printNode, receipt, newId, freshness, paid } from './common.js';
 
 let me, poll;
+const { api, leave } = screenReads(send);
 const main = h('main');
 const opts = (rows, label = r => r.name) => rows.map(r => ({ value: r.id, label: label(r) }));
 const table = (head, rows) => h('div', { class: 'scroll' }, h('table', {},
@@ -28,7 +29,7 @@ const whatsapp = (phone, message) => `https://wa.me/${phone.replace(/\D/g, '').r
 async function signIn() {
   clearInterval(poll);
   freshness(true);
-  const boot = await api('/api/boot');
+  const boot = await send('/api/boot'); // sign-in is not a screen that can be left
   const fields = boot.setup
     ? [['restaurant', 'Restaurant name'], ['name', 'Your name'], ['pin', 'Choose a PIN (4 to 8 digits)', 'password']]
     : [['pin', 'PIN', 'password']];
@@ -802,6 +803,7 @@ const PAGES = {
 
 async function route() {
   if (!me) return;
+  leave();
   clearInterval(poll);
   freshness(true);
   const allowed = Object.entries(PAGES).filter(([, p]) => p[2].includes(me.role));
