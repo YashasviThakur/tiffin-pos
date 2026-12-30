@@ -1,12 +1,21 @@
-# CN-360B · Service Edition
+# CN-360B · Staff 09
 
-Open [index.html](index.html) in a modern browser. The frontend runs on its own with no build step. It is separate from the Tiffin server and database.
+Open [index.html](index.html) in a modern browser. It is a single self-contained file, separate from the Tiffin server and database.
 
 | Demo role | PIN | Starting screen |
 | --- | --- | --- |
 | Owner | 1212 | Daily overview, sales, dues and stock alerts |
 | Staff | 0001 | Tables, takeaway and the service queue |
 
-Select Staff and try marking an order ready, serving it and collecting payment. In the Owner view, select a sales bar to inspect the invoices for that day.
+## Phone view in this version
 
-The initial sample includes five open orders and an embedded menu. All payments and PIN checks are simulated. The browser stores demo changes locally under the key `cn360b-service-05`. Use fictional data only. This prototype does not connect to the production POS, NAS, payment providers or AI services.
+- Takeaway sits above the table cards, and each card carries its status colour. Amber is gone from statuses and kitchen notes.
+- Header: Back on the left; Home and an expandable account menu (switch staff, lock) on the right. Sheets have their own Back button.
+- Choosing who serves is one tap on a staff card.
+- Kitchen tickets sit in a grid with a live preparing timer, which turns red after 15 minutes.
+- Bill lines show serial number, item, quantity and price. Hold-to-pay is one second.
+- **Policy change:** staff approve a no-charge (NC) bill by sliding, with no owner PIN. The owner sees a notice afterwards.
+
+All payments and PIN checks are simulated. The browser stores demo changes under the key `cn360b-counter-06`, so notices reach the owner only in the same browser. Use fictional data only.
+
+`src/` holds the Staff 09 layer on its own for review. It is already built into `index.html`.
