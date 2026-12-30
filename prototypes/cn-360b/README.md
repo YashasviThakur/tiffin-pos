@@ -2,9 +2,9 @@
 
 Open [index.html](index.html) in a modern browser. It is a single self-contained file, separate from the Tiffin server and database.
 
-| Demo role | PIN | Starting screen |
+| Demo role | Password | Starting screen |
 | --- | --- | --- |
-| Owner | 1212 | Daily overview, sales, dues and stock alerts |
+| Owner | 0002 | Daily overview, sales, dues and stock alerts |
 | Staff | 0001 | Tables, takeaway and the service queue |
 
 ## Phone view in this version
@@ -23,6 +23,6 @@ Open [index.html](index.html) in a modern browser. It is a single self-contained
 - Service queue cards show their items and actions without expanding.
 - The folded side bar lists waiting orders as buttons named with the table and status.
 
-All payments and PIN checks are simulated. The browser stores demo changes under the key `cn360b-counter-06`, so notices reach the owner only in the same browser. Use fictional data only.
+Passwords show on the sign-in screen. All payments and sign-ins are simulated. The browser stores demo changes under the key `cn360b-counter-06`, so notices reach the owner only in the same browser. Use fictional data only.
 
-`src/` holds the Staff 09 layer on its own for review. It is already built into `index.html`.
+`project/` holds the full source, tests and the locked staff copy (`project/locked/staff-09`). From `project/`, build with `node work/build9.cjs`; tests need `playwright-core` and Chrome. The LAN server also needs your own `work/lan-auth.json`, which is not published.
