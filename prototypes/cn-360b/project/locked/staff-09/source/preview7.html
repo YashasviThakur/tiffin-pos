@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kaffa House · Phone or desktop</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;overflow:hidden;display:grid;grid-template-rows:auto 1fr;background:radial-gradient(ellipse at 50% 32%,#fffdf9,#eee4d6);color:#39251d;font:600 14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+nav{display:flex;justify-self:center;background:#fffaf4;border:1px solid #d8c7b5;border-radius:17px;padding:3px;gap:3px;margin:calc(12px + env(safe-area-inset-top)) 0 4px;box-shadow:0 3px 10px #502d140a}
+button{display:flex;justify-content:center;align-items:center;gap:7px;border:0;background:transparent;color:inherit;font:inherit;border-radius:13px;min-height:44px;padding:6px 19px;cursor:pointer;touch-action:manipulation;transition:background .18s,color .18s}
+button[aria-pressed=true]{color:white;background:linear-gradient(135deg,#674331,#352117);box-shadow:0 2px 6px #37251728}
+button:focus-visible{outline:3px solid #098064;outline-offset:2px}
+svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+main{display:grid;place-items:center;min-height:0;min-width:0;padding:18px 18px calc(20px + env(safe-area-inset-bottom))}
+#frame{position:relative;border-radius:23px;background:#faf6f0;box-shadow:0 0 0 7px #302722,0 0 0 9px #ad9784,0 12px 32px #41200829}
+iframe{display:block;position:absolute;inset:0;transform-origin:0 0;border:0;border-radius:24px;background:#faf6f0}
+body.fit main{padding:0}
+body.fit #frame{border-radius:0;box-shadow:none}
+body.fit iframe{border-radius:0}
+@media(max-width:900px){nav{margin:calc(5px + env(safe-area-inset-top)) 0 5px}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+<nav aria-label="Screen view">
+<button data-mode="desktop"><svg width="23" height="22" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>Desktop / Tablet</button>
+<button data-mode="phone"><svg width="18" height="22" viewBox="0 0 20 24"><rect x="4" y="2" width="12" height="20" rx="3"/><path d="M9 19h2"/></svg>Phone</button>
+</nav>
+<main><div id="frame"><iframe src="CN-360B-Staff.html" title="Kaffa House POS"></iframe></div></main>
+<script>
+const box=document.querySelector('main'),frame=document.querySelector('#frame'),app=document.querySelector('iframe'),options=document.querySelectorAll('button')
+// First visit follows the screen; after that the chosen view is remembered.
+let mode=innerWidth>680?'desktop':'phone'
+try{const saved=localStorage.getItem('cn360b-size');if(saved)mode=saved==='phone'?'phone':'desktop'}catch{}
+function resize(){
+ // Desktop / tablet fills the screen; on a narrow screen it shows a scaled tablet page.
+ const wide=mode==='desktop',W=box.clientWidth,H=box.clientHeight,fit=wide?W>680:W<=540
+ document.body.classList.toggle('fit',fit)
+ const w=fit?W:wide?820:390,h=fit?H:wide?1080:844
+ const scale=fit?1:Math.max(.05,Math.min(1,(W-36)/w,(H-38)/h))
+ frame.style.width=w*scale+'px';frame.style.height=h*scale+'px'
+ app.style.width=w+'px';app.style.height=h+'px';app.style.transform='scale('+scale+')'
+ for(let option of options)option.setAttribute('aria-pressed',String(option.dataset.mode===mode))
+}
+for(let option of options)option.onclick=()=>{
+ mode=option.dataset.mode
+ try{localStorage.setItem('cn360b-size',mode)}catch{}
+ resize()
+}
+resize();new ResizeObserver(resize).observe(box);addEventListener('resize',resize)
+</script></html>
