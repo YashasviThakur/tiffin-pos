@@ -92,9 +92,9 @@ export function debrief(db, role) {
   const names = list => list.slice(0, 4).join(', ') + (list.length > 4 ? ` and ${list.length - 4} more` : '');
 
   const ready = queue.filter(c => c.status === 'ready');
-  if (ready.length) add('floor', 'urgent', `${count(ready.length, 'order is', 'orders are')} ready to serve`, `Hot food waits at the counter: ${names(ready.map(at))}.`, '#floor');
+  if (ready.length) add('orders', 'urgent', `${count(ready.length, 'order is', 'orders are')} ready to serve`, `Hot food waits at the counter: ${names(ready.map(at))}.`, '#floor');
   const waiting = queue.filter(c => c.status === 'waiting');
-  if (waiting.length) add('floor', 'urgent', `${count(waiting.length, 'QR order needs', 'QR orders need')} approval`, `Guests are waiting for a yes: ${names(waiting.map(at))}.`, '#floor');
+  if (waiting.length) add('orders', 'urgent', `${count(waiting.length, 'QR order needs', 'QR orders need')} approval`, `Guests are waiting for a yes: ${names(waiting.map(at))}.`, '#floor');
   for (const c of rows('SELECT c.reason, t.name FROM calls c JOIN tables t ON t.id=c.table_id WHERE done=0 ORDER BY c.id'))
     add('floor', 'urgent', `Table ${c.name} is asking for ${{ Bill: 'the bill', Water: 'water' }[c.reason] || 'a waiter'}`, 'Mark it done on Tables once someone has gone.', '#floor');
   const late = rows(`SELECT o.token, t.name table_name FROM order_lines l JOIN orders o ON o.id=l.order_id LEFT JOIN tables t ON t.id=o.table_id
@@ -115,7 +115,7 @@ export function debrief(db, role) {
   if (gone.length) add('stock', 'urgent', `${count(gone.length, 'ingredient has', 'ingredients have')} run out`, names(gone.map(stockNote)), '#stock');
   if (low.length) add('stock', 'warn', `Buy soon: ${count(low.length, 'ingredient', 'ingredients')}`, names(low.map(stockNote)), '#stock');
   const unpaid = rows("SELECT v.name, p.amount-p.paid owed FROM purchases p JOIN vendors v ON v.id=p.vendor_id WHERE p.status='received' AND p.amount>p.paid ORDER BY p.id");
-  if (unpaid.length) add('stock', 'warn', `${rupees(unpaid.reduce((s, p) => s + p.owed, 0))} owed to vendors`, names([...new Set(unpaid.map(p => p.name))]), '#stock');
+  if (unpaid.length) add('vendors', 'warn', `${rupees(unpaid.reduce((s, p) => s + p.owed, 0))} owed to vendors`, names([...new Set(unpaid.map(p => p.name))]), '#stock');
 
   const unhappy = rows('SELECT comment FROM feedback WHERE rating<=2 AND created_at>=? ORDER BY id DESC', since(24));
   if (unhappy.length) add('guests', 'warn', `${count(unhappy.length, 'unhappy guest', 'unhappy guests')} in the last day`, unhappy.find(f => f.comment)?.comment || 'No comment left.', '#customers');

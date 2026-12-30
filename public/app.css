@@ -297,6 +297,8 @@ dialog[open]::backdrop { background: #23160f99; }
 .managerGrid .card.debrief, .card.debrief { background: #2f2119; color: #fff8f0; position: relative; overflow: hidden; border: 0; }
 .debrief > * { position: relative; z-index: 1; }
 .debrief h2 { margin: 0; }
+.debrief.ownerFocus .source { margin-top: 14px; }
+.priority .badge.bad { background: #fbe0d6; color: #a33a22; }
 .debrief a { color: inherit; text-decoration: none; display: block; }
 .debrief a b { display: block; }
 .debrief a small { display: block; color: #e3cdbd; }
@@ -324,7 +326,7 @@ dialog[open]::backdrop { background: #23160f99; }
 .bars { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 6px; margin-top: 14px; text-align: center; font-size: 13px; }
 .bars div { display: flex; flex-direction: column; justify-content: end; align-items: center; gap: 6px; min-width: 0; }
 .bars b { font-weight: 700; color: #653d29; white-space: nowrap; min-height: 1.45em; }
-.bars i { display: block; width: 68%; max-width: 55px; min-height: 2px; border-radius: 9px 9px 3px 3px; background: #c9946f; }
+.bars i { display: block; width: 68%; max-width: 55px; min-height: 2px; border-radius: 9px 9px 3px 3px; background: #d3a683; }
 .bars .mark i { background: #794830; }
 .bars span { color: #735b49; }
 .ranks { display: grid; gap: 10px; margin: 12px 0; }
@@ -338,17 +340,27 @@ dialog[open]::backdrop { background: #23160f99; }
 .ring li { display: grid; grid-template-columns: 12px 60px auto; gap: 8px; align-items: center; }
 .ring li i { width: 12px; height: 12px; border-radius: 4px; }
 .rotator table td { border-bottom: 1px solid var(--line); }
+.managerGrid .rotator > .row { flex-wrap: wrap; }
+.rotator > .row .grow { flex: 1 1 210px; }
 
 /* ---------- on the floor ---------- */
 
-.roomTokens { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 18px 12px; margin: 18px 0 6px; justify-items: center; }
-.roomTokens button { position: relative; isolation: isolate; width: 84px; height: 84px; border-radius: 50%; padding: 4px; display: grid; place-content: center; line-height: 1.2; background: var(--surface, #fff); border: 2px solid var(--edge, #d8cbc0); color: var(--mark, #756353); }
-.roomTokens b { font-size: 19px; font-weight: 800; color: var(--ink); }
-.roomTokens small { font-size: 11px; font-weight: 700; }
-.roomTokens [data-status="free"] { border-style: dashed; }
-/* ready, or waiting on someone: a solid fill, so it stands out without moving */
-.roomTokens :is([data-status="ready"], [data-status="waiting"]) { background: var(--mark); border-color: var(--mark); color: #fff; }
-.roomTokens :is([data-status="ready"], [data-status="waiting"]) b { color: #fff; }
+.dm0::before, .ownerFocus::before { content: ''; position: absolute; bottom: -114px; right: -76px; width: 250px; height: 220px; border-radius: 50%; background: repeating-radial-gradient(ellipse at center, transparent 0 8px, #fdd3a633 8px 9px); transform: rotate(-25deg); }
+.ownerFocus::before { right: -120px; bottom: -130px; opacity: .65; }
+.ownerFocus .icon { color: #f6c085; }
+.ownerFocus p { font-size: 17px; }
+.ownerFocus p b { color: #ffce92; }
+.weekNote { border-top: 1px dashed #d5c8bc; margin: 15px 0 0; padding-top: 13px; font-size: 14px; color: #644d40; }
+.roomStrip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.roomStrip button { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; padding: 10px 5px; background: var(--surface, #fcfaf7); color: var(--mark, #544334); border-color: var(--edge, #e8ddd4); }
+.roomStrip :is([data-status="ready"], [data-status="waiting"]) { background: var(--mark); border-color: var(--mark); color: #fff; }
+.priority { display: flex; align-items: center; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+.priority:last-child { border: 0; padding-bottom: 2px; }
+.priority i { background: #f6e9d8; color: #814621; display: grid; place-items: center; min-width: 36px; height: 36px; border-radius: 11px; }
+.priority span b, .priority span small { display: block; }
+.priority > span:not(.badge) { flex: 1; min-width: 0; }
+.priority .badge { background: #f6eadb; color: #774329; white-space: nowrap; }
+.priority:hover b { text-decoration: underline; }
 .seat:is([data-status="ready"], [data-status="waiting"]) { border: 3px solid var(--mark); }
 
 /* ---------- tabs, customer cards, choice buttons ---------- */
@@ -409,15 +421,7 @@ a.soft, .fileButton { display: inline-flex; align-items: center; justify-content
 .importPlan li.big { color: var(--bad); font-weight: 700; }
 
 /* ---------- pantry shelf ---------- */
-.needs h3 { margin: 14px 0 0; font: 700 13px Manrope, system-ui, sans-serif; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.needs .urgent h3 { color: #a33a22; }
-.needs ul, .stockGroup ul { list-style: none; margin: 0; padding: 0; }
-.needs ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin-top: 8px; }
-.needs a { display: block; height: 100%; padding: 11px 14px; border-radius: 10px; border-left: 4px solid #d59a3d; background: #fbf3e6; color: var(--ink); text-decoration: none; }
-.needs .urgent a { border-left-color: #b4532c; background: #fbe9e2; }
-.needs a b, .needs a small { display: block; }
-.needs a small { color: var(--muted); }
-.needs a:hover b { text-decoration: underline; }
+.stockGroup ul { list-style: none; margin: 0; padding: 0; }
 .stockGroup h2 { margin: 18px 0 8px; font-size: 18px; }
 .stockGroup.out h2, .stockGroup.soon h2 { color: #a33a22; }
 .stockGroup ul.card { padding: 0 14px; }

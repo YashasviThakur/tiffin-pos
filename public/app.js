@@ -1,6 +1,6 @@
 // Staff screens: sell, kitchen, bills, stock, customers, bookings, reports, manage, settings.
 import { $, h, api as send, screenReads, rs, paise, qr, toast, run, ask, chooseItem, printNode, receipt, newId, freshness, paid } from './common.js';
-import { attention, debrief, rotator } from './widgets.js';
+import { debrief, rotator } from './widgets.js';
 import { serial } from './csv.js';
 
 let me, poll;
@@ -259,13 +259,21 @@ async function overviewPage() {
     const { cash, upi, card } = o.received;
     const metric = (n, ico, label, value, note, href) => h('a', { id: `metric-${n}`, class: `dailyMetric dm${n}`, href },
       h('span', {}, icon(ico), label, icon('Arrow')), h('strong', {}, value), h('small', {}, note));
+    const review = (ico, title, text, mark, href, pressing) => h('a', { id: `to-${title}`, class: 'priority', href },
+      h('i', {}, icon(ico)), h('span', {}, h('b', {}, title), h('small', {}, text)), mark && h('span', { class: pressing ? 'badge bad' : 'badge' }, mark), icon('Arrow'));
+    const gap = o.shift.last ? o.shift.last.counted - o.shift.last.expected : 0;
+    const drawer = o.shift.open ? `Open since ${o.shift.open.opened_at.slice(11, 16)}` : o.shift.last
+      ? `Last count ${gap ? `was ${rs(Math.abs(gap))} ${gap < 0 ? 'short' : 'over'}` : 'matched'}${o.shift.last.note ? `. Note: ${o.shift.last.note}` : ''}` : 'No shift opened yet';
+    const top = o.top[0];
+    // what waits on someone and has no card of its own here; stock, dues, the drawer and the floor do
+    const PLACES = { '#floor': 'Tables', '#kitchen': 'Kitchen', '#delivery': 'Time', '#bookings': 'Date', '#customers': 'Customers', '#settings': 'Settings', '#stock': 'Inventory' };
+    const also = findings.filter(f => f.tone !== 'good' && ['floor', 'delivery', 'bookings', 'guests', 'system', 'vendors'].includes(f.area));
     const slides = [
-      { tab: 'Week', title: 'Seven days of sales', note: `Today is in progress. The six days before averaged ${rs(average)}.`, kind: 'bars', empty: 'No bills in the last seven days.',
+      { tab: 'Week', title: 'Seven days of sales', note: 'Bill totals · today is in progress', kind: 'bars', empty: 'No bills in the last seven days.',
+        foot: ['Previous six days averaged ', h('b', {}, rs(average)), ' per day.'],
         data: o.week.map((d, i) => ({ label: i === 6 ? 'Today' : date(d.date, { weekday: 'short' }), value: d.total, text: rs(d.total), mark: i === 6 })) },
       { tab: 'Payments', title: 'How people paid today', note: `${rs(cash + upi + card)} received`, kind: 'ring', empty: 'No payments yet today.',
         data: [['Cash', cash], ['UPI', upi], ['Card', card]].map(([label, value]) => ({ label, value, text: rs(value) })) },
-      { tab: 'Top dishes', title: 'Selling today', note: 'Most ordered dishes', kind: 'ranks', empty: 'Nothing billed yet today.',
-        data: o.top.map(i => ({ label: i.name, value: i.qty, text: String(i.qty) })) },
       { tab: 'By hour', title: 'Today, hour by hour', note: 'Billed sales by the hour', kind: 'bars', empty: 'Nothing billed yet today.',
         data: hours.map(([hour, , amount]) => ({ label: hour, value: Math.round(Number(amount) * 100), text: rs(Math.round(Number(amount) * 100)) })) },
     ];
@@ -274,19 +282,25 @@ async function overviewPage() {
         h('div', {}, h('span', { class: 'kicker' }, `Owner workspace / ${date(o.week[6].date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`), h('h1', {}, `Today at ${me.settings.name}`)),
         h('div', { class: 'row' }, h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, icon('Expenses'), 'Add expense'),
           h('button', { id: 'sell-new', class: 'primary', onclick: () => openSell({ type: 'dine' }) }, icon('Plus'), 'New order'))),
-      attention(findings),
       h('div', { class: 'daily' },
         metric(0, 'Sales', 'Billed sales', rs(o.sales), (o.bills ? `${o.bills} paid ${o.bills === 1 ? 'bill' : 'bills'} · ${rs(o.average)} average` : 'No paid bills yet') + (o.free.bills ? ` · ${o.free.bills} no-charge` : ''), '#bills'),
         metric(1, 'Orders', 'Payments received', rs(cash + upi + card), `Cash ${rs(cash)} · UPI ${rs(upi)} · Card ${rs(card)}`, '#reports'),
         metric(2, 'Expenses', 'Expenses paid', rs(o.spent), 'Paid from the drawer', '#expenses')),
       h('div', { class: 'managerGrid' },
         h('section', {},
-          rotator('today', slides),
-          h('div', { class: 'card floorCard' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h2', {}, 'On the floor'), h('small', { class: 'muted' }, `${o.floor.occupied} of ${o.floor.tables} tables occupied`)), h('a', { id: 'to-floor', class: 'soft', href: '#floor' }, 'Open tables')),
-            h('div', { class: 'roomTokens' }, floor.tables.map(t => h('button', { id: `room-${t.id}`, class: turned.includes(t.id) ? 'changed' : null, 'data-status': statusOf(t), onclick: () => openSell({ type: 'dine', table_id: t.id }) },
-              h('b', {}, t.name), h('small', {}, statusOf(t) === 'free' ? 'Free' : STATUS[statusOf(t)])))))),
+          rotator('today', slides, h('a', { id: 'to-week', class: 'soft', href: '#reports' }, 'Reports', icon('Arrow'))),
+          h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h2', {}, 'On the floor'), h('small', { class: 'muted' }, `${o.floor.occupied} of ${o.floor.tables} occupied · ${o.floor.ready} ready · ${o.floor.waiting} waiting for approval`)), h('a', { id: 'to-floor', class: 'soft', href: '#floor' }, 'Open tables')),
+            h('div', { class: 'roomStrip' }, floor.tables.map(t => h('button', { id: `room-${t.id}`, class: turned.includes(t.id) ? 'changed' : null, 'data-status': statusOf(t), onclick: () => openSell({ type: 'dine', table_id: t.id }) },
+              h('b', {}, t.name), h('small', {}, statusOf(t) === 'free' ? 'Free' : STATUS[statusOf(t)]))))),
+          h('div', { class: 'card' }, h('h2', {}, 'Selling today'), o.top.length ? table(['Item', 'Sold'], o.top.map(i => [i.name, i.qty])) : h('p', { class: 'muted' }, 'Nothing billed yet today.'))),
         h('section', {},
-          debrief(findings.filter(f => f.tone === 'good'), () => api('/api/debrief/ai', {})))));
+          debrief(findings, () => api('/api/debrief/ai', {}), { mark: icon('Spark'), text: [top ? [h('b', {}, top.name), ` leads today with ${top.qty} sold. `] : 'Nothing billed yet today. ', `${o.floor.ready} ${o.floor.ready === 1 ? 'order is' : 'orders are'} ready to serve.`].flat() }),
+          h('div', { class: 'card attention' }, h('h2', {}, 'Review now'),
+            o.low.length ? review('Inventory', 'Buy soon', o.low.join(', '), `${o.low.length} low`, '#stock', true) : review('Inventory', 'Stock levels', 'Nothing marked low', '', '#stock'),
+            also.map(f => review(PLACES[f.href], f.title, f.detail, f.tone === 'urgent' ? 'Now' : '', f.href, true)),
+            review('Customer Dues', 'Customer dues', o.dues.customers ? `Owed by ${o.dues.customers} ${o.dues.customers === 1 ? 'customer' : 'customers'}` : 'Nothing owed', o.dues.customers ? rs(o.dues.amount) : '', '#dues'),
+            review('Sales', 'Cash drawer', drawer, '', '#floor'),
+            review('Reports', 'Given away today', `Discounts ${rs(o.discounts)} · ${o.free.bills} no-charge (${rs(o.free.value)}) · ${o.cancelled} cancelled`, '', '#reports')))));
   };
   const draw = async () => {
     const [o, floor, findings, hourly] = await Promise.all([api('/api/overview'), api('/api/floor'), api('/api/debrief'), api(`/api/report/hourly?from=${day()}&to=${day()}`)]);

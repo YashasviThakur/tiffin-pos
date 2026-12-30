@@ -15,30 +15,22 @@ const SERIES = ['#9a4f2a', '#168f80', '#b9800f'];
 // what Claude wrote last, and the question still out, kept through refreshes of the screen
 let written = null, asking = null;
 
-/** Everything that needs a person, split into what cannot wait and what can wait until later today. */
-export function attention(findings) {
-  const group = (tone, label) => {
-    const list = findings.filter(f => f.tone === tone);
-    return list.length > 0 && h('div', { class: tone }, h('h3', {}, `${label} · ${list.length}`),
-      h('ul', {}, list.map(f => h('li', {}, h('a', { id: `need-${tone}-${f.title}`, href: f.href }, h('b', {}, f.title), h('small', {}, f.detail))))));
-  };
-  const groups = [group('urgent', 'Now'), group('warn', 'Today')].filter(Boolean);
-  return h('div', { class: 'card needs' }, h('h2', {}, 'Needs attention'), ...(groups.length ? groups : [h('p', { class: 'muted' }, 'Nothing needs you right now.')]));
-}
-
 /**
  * findings: [{ tone: 'urgent' | 'warn' | 'good', title, detail, href, act }], most urgent first.
  * act: what to do instead of following href, for a finding about the screen already open.
  * ask: present only for an owner on the overview; resolves to { text }.
+ * brief: the overview's short card instead of the list, { mark, text }.
  */
-export function debrief(findings, ask) {
+export function debrief(findings, ask, brief) {
   const [first, ...rest] = findings;
-  const box = h('div', { class: 'card debrief' });
+  const box = h('div', { class: brief ? 'card debrief ownerFocus' : 'card debrief' });
   const link = f => ({ href: f.href, onclick: f.act && (e => { e.preventDefault(); f.act(); }) });
   const paint = () => box.replaceChildren(...[
-    h('h2', {}, 'AI debrief'),
-    first ? h('a', { class: `lead ${first.tone}`, ...link(first) }, h('b', {}, first.title), h('small', {}, first.detail)) : h('p', {}, 'Nothing to report yet.'),
-    h('ul', {}, rest.slice(0, 4).map(f => h('li', { class: f.tone }, h('a', link(f), h('b', {}, f.title), h('small', {}, f.detail))))),
+    brief ? h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'AI debrief'), brief.mark) : h('h2', {}, 'AI debrief'),
+    ...(brief ? [h('p', {}, brief.text)] : [
+      first ? h('a', { class: `lead ${first.tone}`, ...link(first) }, h('b', {}, first.title), h('small', {}, first.detail)) : h('p', {}, 'Nothing to report yet.'),
+      h('ul', {}, rest.slice(0, 4).map(f => h('li', { class: f.tone }, h('a', link(f), h('b', {}, f.title), h('small', {}, f.detail))))),
+    ]),
     ask && written && h('blockquote', {}, written.text),
     h('div', { class: 'row source' },
       h('small', { class: 'grow' }, ask && written ? `Written by Claude at ${written.at}. The list above is worked out without AI.` : 'Worked out from today’s records. No AI used.'),
@@ -90,22 +82,24 @@ const chosen = {}; // id -> { at, playing }, so a refresh keeps the view being r
  * slides: [{ tab, title, note, kind: 'bars' | 'ranks' | 'ring', data: [{ label, value, text, mark }], empty }].
  * The reader picks the view. It only moves on by itself after Auto-play is pressed, and not while being read.
  */
-export function rotator(id, slides) {
+export function rotator(id, slides, link) {
   const state = (chosen[id] ||= { at: 0, playing: false });
   state.at %= slides.length;
-  const title = h('h2', {}), note = h('small', { class: 'muted' }), stage = h('div', { class: 'stage' }), rows = h('tbody', {});
+  const title = h('h2', {}), note = h('small', { class: 'muted' }), stage = h('div', { class: 'stage' }), foot = h('p', { class: 'weekNote' }), rows = h('tbody', {});
   const tabs = slides.map((s, i) => h('button', { type: 'button', id: `${id}-view-${i}`, onclick: () => { state.playing = false; go(i); } }, s.tab));
   const play = h('button', { type: 'button', id: `${id}-play`, class: 'soft', onclick: () => { state.playing = !state.playing; go(state.at); } });
   const box = h('div', { class: 'card rotator' },
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, title, note), play),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, title, note), play, link),
     h('div', { class: 'chartTabs' }, tabs),
-    stage,
+    stage, foot,
     h('details', {}, h('summary', {}, 'Show as a table'), h('table', {}, rows)));
   const go = i => {
     state.at = i;
     const s = slides[i];
     title.textContent = s.title;
     note.textContent = s.note || '';
+    foot.hidden = !s.foot;
+    foot.replaceChildren(...(s.foot || []));
     stage.replaceChildren(s.data.some(d => d.value) ? CHARTS[s.kind](s.data) : h('p', { class: 'muted empty' }, s.empty || 'Nothing to show yet.'));
     rows.replaceChildren(...s.data.map(d => h('tr', {}, h('td', {}, d.label), h('td', { class: 'num' }, d.text))));
     tabs.forEach((tab, n) => tab.setAttribute('aria-pressed', String(n === i)));

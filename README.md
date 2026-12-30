@@ -89,7 +89,7 @@ A copy of the database is written to `data/backups/` once a day and the last 14 
 
 ## AI debrief
 
-The owner's Overview starts with **Needs attention**. **Now** holds what cannot wait: orders ready to serve or over 15 minutes in the kitchen, tables calling, bookings within the hour, deliveries with no rider, ingredients that have run out and a failed backup. **Today** holds what can wait a few hours: what to buy soon, money owed to you or by you, booking requests and low ratings.
+On the owner's Overview, **Review now** puts what to buy soon first, then anything waiting on someone: a late kitchen order, a delivery with no rider, a booking.
 
 The **AI debrief** card is worked out on your computer from your records, and no AI is involved. On the Overview screen the owner can press **Ask Claude** for three written sentences. That sends today's totals, the six-day average and the names of today's best sellers to Claude. No customer names, phone numbers or notes are sent. Each press is billed to your Anthropic account, and it needs the same sign-in as below.
 
