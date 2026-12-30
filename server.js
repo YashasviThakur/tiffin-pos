@@ -10,6 +10,7 @@ import { openDb, backup } from './db.js';
 import * as core from './core.js';
 import * as books from './books.js';
 import { floor, overview, popular, debrief, expenseTotals } from './views.js';
+import { advanced, insights } from './insights.js';
 import { exportMenu, importMenu } from './menuio.js';
 import { report, csv, tallyXml } from './reports.js';
 import { ask, writeDebrief } from './ai.js';
@@ -248,9 +249,9 @@ function routes(db, file) {
   get('/api/deliveries', FLOOR, () => db.prepare(`SELECT o.id, o.token, o.source, o.status, o.address, o.rider, o.delivery, o.created_at, c.name customer_name, c.phone customer_phone,
     (SELECT total FROM bills b WHERE b.order_id=o.id AND b.uid NOT IN (SELECT bill_uid FROM bill_cancels) ORDER BY b.id DESC LIMIT 1) total
     FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE o.type='delivery' AND o.status IN ('open','billed') AND o.created_at>=? ORDER BY o.id DESC`).all(core.since(18)));
-  get('/api/kitchen', ANY, () => db.prepare(`SELECT l.id, l.order_id, l.name, l.qty, l.note, l.kot, l.sent_at, l.kitchen, o.type, o.token, o.note order_note, t.name table_name FROM order_lines l
+  get('/api/kitchen', ANY, ({ query }) => db.prepare(`SELECT l.id, l.order_id, l.name, l.qty, l.note, l.kot, l.sent_at, l.kitchen, o.type, o.token, o.note order_note, t.name table_name FROM order_lines l
     JOIN orders o ON o.id=l.order_id LEFT JOIN tables t ON t.id=o.table_id
-    WHERE l.sent_at>=? AND l.cancelled=0 AND l.kitchen<>'served' AND o.status<>'void' ORDER BY l.sent_at, l.id`).all(core.since(18)));
+    WHERE l.sent_at>=? AND l.cancelled=0 AND (l.kitchen='served')=? AND o.status<>'void' ORDER BY l.sent_at, l.id`).all(core.since(18), query.has('served') ? 1 : 0));
   post('/api/lines/:id/status', ANY, ({ params: [id], body }) => {
     if (!['new', 'preparing', 'ready', 'served'].includes(body.status)) bad('Unknown status');
     db.prepare('UPDATE order_lines SET kitchen=? WHERE id=?').run(body.status, int(id, 'Line'));
@@ -282,6 +283,8 @@ function routes(db, file) {
   // table board and owner overview
   get('/api/floor', FLOOR, () => floor(db));
   get('/api/overview', OWNER, () => overview(db));
+  get('/api/advanced', OWNER, ({ query }) => advanced(db, query.get('range') || 'week'));
+  get('/api/insights', OWNER, () => insights(db));
   get('/api/debrief', CASH, ({ user }) => debrief(db, user.role));
   post('/api/debrief/ai', OWNER, () => writeDebrief(overview(db)));
   // changes when anything the Sell screen shows about the menu changes
@@ -300,7 +303,7 @@ function routes(db, file) {
   get('/api/shift', CASH, () => books.shiftState(db));
   post('/api/shift/open', CASH, ({ body, user }) => books.openShift(db, body, user));
   post('/api/shift/close', CASH, ({ body, user }) => books.closeShift(db, body, user));
-  get('/api/bills', CASH, ({ query }) => db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.type, b.user, b.created_at, b.payments, b.customer, t.name table_name, c.reason cancel_reason FROM bills b
+  get('/api/bills', CASH, ({ query }) => db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.type, b.user, b.created_at, b.payments, b.customer, t.name table_name, c.reason cancel_reason, o.created_at opened_at FROM bills b
     LEFT JOIN orders o ON o.id=b.order_id LEFT JOIN tables t ON t.id=o.table_id LEFT JOIN bill_cancels c ON c.bill_uid=b.uid WHERE substr(b.created_at,1,10)=? ORDER BY b.id DESC`).all(query.get('date') || core.today()));
   post('/api/bills/:uid/cancel', OWNER, ({ params: [uid], body, user }) => core.cancelBill(db, uid, body.reason, user));
 

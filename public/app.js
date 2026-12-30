@@ -1,6 +1,7 @@
 // Staff screens: sell, kitchen, bills, stock, customers, bookings, reports, manage, settings.
 import { $, h, api as send, screenReads, rs, paise, qr, toast, run, ask, chooseItem, printNode, receipt, newId, freshness, paid } from './common.js';
 import { debrief, rotator } from './widgets.js';
+import { advancedView } from './advanced.js';
 import { serial } from './csv.js';
 
 let me, poll;
@@ -146,11 +147,48 @@ const turnedOf = () => {
 };
 const turnedOnFloor = turnedOf(), turnedOnOverview = turnedOf();
 
+/** Waits read as hours once they pass one: 170 min is 2h 50m. */
+const ago = m => (m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`);
+
+/** One open order: used by the service queue and the takeaway counter. */
+const jobCard = (c, draw, ...more) => {
+  const mark = async status => { for (const id of c.ready) await api(`/api/lines/${id}/status`, { status }); await draw(); };
+  return h('div', { class: 'job', 'data-status': c.status },
+    h('div', { class: 'top' }, h('b', {}, place(c), c.customer && ` · ${c.customer}`), h('span', { class: 'state' }, h('i'), STATUS[c.status]), h('small', {}, ago(c.minutes))),
+    h('ul', { class: 'dishes' }, c.dishes.map(d => { const [qty, ...name] = d.split(' × '); return h('li', {}, h('b', {}, `${qty}×`), h('span', {}, name.join(' × '))); })),
+    c.note && h('p', { class: 'hint' }, c.note),
+    h('div', { class: 'row end' },
+      h('button', { id: `open-${c.order_id}`, class: 'soft', onclick: () => openSell(c) }, c.status === 'waiting' ? 'Review' : 'Open order'),
+      more,
+      c.status === 'ready' && h('button', { id: `served-${c.order_id}`, class: 'go', onclick: run(async () => {
+        await mark('served');
+        toast(`${place(c)} served`, false, { label: 'Undo', run: run(() => mark('ready')) });
+      }) }, 'Mark served')));
+};
+
+// an open takeaway order as one line above the tables
+const takeCard = c => h('button', { id: `take-${c.order_id}`, class: 'takeCard', 'data-status': c.status, onclick: () => openSell(c) },
+  h('i', { class: 'takeIcon' }, icon('Bag')), h('span', { class: 'grow' }, h('b', {}, `Takeaway · ${c.customer || `Token ${c.token}`}`), h('small', {}, `${count(c.items, 'item')} · ${ago(c.minutes)}`)),
+  h('span', { class: 'side' }, h('strong', {}, rs(c.total)), h('span', { class: 'state' }, h('i'), STATUS[c.status])));
+
+// the owner's charts under the tables: the room now, then what each table has done today
+const tableCharts = (tables, today) => {
+  const states = Object.entries(Object.groupBy(tables, statusOf)).map(([k, list]) => ({ label: k === 'free' ? 'Available' : STATUS[k], value: list.length, text: String(list.length) }));
+  const per = (value, text) => today.map(t => ({ label: `Table ${t.name}`, value: value(t), text: text(t) }));
+  return rotator('tables', [
+    { tab: 'Now', title: 'The room right now', note: `${rs(tables.reduce((s, t) => s + (t.order?.total || 0), 0))} open on the tables`, kind: 'ranks', data: states, empty: 'No tables yet.' },
+    { tab: 'Takings', title: 'Takings by table today', note: 'Paid bills', kind: 'ranks', data: per(t => t.total, t => rs(t.total)), empty: 'No table has paid yet today.' },
+    { tab: 'Turns', title: 'Bills by table today', note: 'How often each table was used', kind: 'bars', data: per(t => t.bills, t => String(t.bills)), empty: 'No table has paid yet today.' },
+    { tab: 'Time', title: 'Minutes from seating to bill', note: 'Average today', kind: 'bars', data: per(t => t.minutes, t => `${t.minutes}`), empty: 'No table has paid yet today.' },
+  ]);
+};
+
 async function floorPage() {
   let filter = 'all', data, seen = '', turned = [];
   let tab = 'tables';
   const paint = () => {
-    const [{ tables, queue }, calls, shift] = data;
+    const [{ tables, queue }, calls, shift, stats] = data;
+    const parcels = queue.filter(c => c.type === 'takeaway');
     const occupied = tables.filter(t => t.order).length;
     const jobs = queue.filter(c => filter === 'all' || c.status === filter);
     const ready = queue.filter(c => c.status === 'ready').length;
@@ -161,35 +199,29 @@ async function floorPage() {
       h('div', { class: `serviceLayout show-${tab}` },
         h('section', {},
           h('div', { class: 'boardLead' }, h('div', { class: 'grow' }, h('h2', {}, 'Dining room'), h('small', {}, `${occupied} occupied · ${tables.length - occupied} available`)),
+            h('span', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: `width:${tables.length ? Math.round((occupied / tables.length) * 100) : 0}%` })),
             h('button', { id: 'takeaway', class: 'primary', onclick: () => openSell({ type: 'takeaway' }) }, icon('Bag'), 'New takeaway')),
+          parcels.map(takeCard),
           h('div', { class: 'seatGrid' }, tables.map(t => {
             const status = statusOf(t);
             return h('button', { id: `seat-${t.id}`, class: turned.includes(t.id) ? 'seat changed' : 'seat', 'data-status': status, onclick: () => openSell({ type: 'dine', table_id: t.id }) },
-              h('span', { class: 'top' }, h('span', { class: 'tableNo' }, `Table ${t.name}`), h('span', { class: 'elapsed' }, t.order ? `${t.order.minutes} min` : icon('Plus'))),
-              h('span', { class: 'midSeat' }, t.order ? [h('strong', {}, rs(t.order.total)), h('small', {}, `${t.order.items} ${t.order.items === 1 ? 'item' : 'items'}`)] : [icon('Tables'), h('small', {}, `${t.seats} seats`)]),
+              h('span', { class: 'top' }, h('span', { class: 'tableNo' }, `Table ${t.name}`), h('span', { class: 'elapsed' }, t.order ? ago(t.order.minutes) : icon('Plus'))),
+              h('span', { class: 'midSeat' }, t.order ? [h('strong', {}, rs(t.order.total)), h('small', {}, [count(t.order.items, 'item'), t.order.customer].filter(Boolean).join(' · '))] : [icon('Tables'), h('small', {}, `${t.seats} seats`)]),
               h('span', { class: 'state' }, h('i'), status === 'free' ? 'Available' : STATUS[status]));
           })),
           !tables.length && h('p', { class: 'muted' }, 'No tables yet. Add them under Manage.'),
+          stats && tableCharts(tables, stats.tables),
           shift && shiftBar(shift, draw),
           me.role === 'cashier' && h('div', { class: 'row' }, h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, 'Add expense'),
-            h('a', { id: 'to-dues', class: 'soft', href: '#dues' }, 'Customer dues'), h('a', { id: 'to-bills', class: 'soft', href: '#bills' }, 'Recent bills'))),
+            h('a', { id: 'to-dues', class: 'soft', href: '#dues' }, 'Customer dues'), h('a', { id: 'to-bills', class: 'soft', href: '#bills' }, 'Recent orders'))),
         h('aside', { class: 'card', 'aria-label': 'Service queue' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Service queue'), h('span', { class: 'badge' }, `${ready} ready`)),
           h('div', { class: 'row' }, ['all', 'waiting', 'ready', 'new', 'preparing'].map(k => h('button', { id: `filter-${k}`, class: filter === k ? 'on' : '', 'aria-pressed': String(filter === k), onclick: () => { filter = k; paint(); } },
             `${k === 'all' ? 'All' : STATUS[k]} (${k === 'all' ? queue.length : queue.filter(c => c.status === k).length})`))),
-          jobs.map(c => h('div', { class: 'job', 'data-status': c.status },
-            h('div', { class: 'top' }, h('b', {}, place(c), c.customer && ` · ${c.customer}`), h('span', { class: 'state' }, h('i'), STATUS[c.status]), h('small', {}, `${c.minutes} min`)),
-            h('p', {}, c.dishes.join(' · ')), c.note && h('p', { class: 'hint' }, c.note),
-            h('div', { class: 'row end' },
-              h('button', { id: `open-${c.order_id}`, class: 'soft', onclick: () => openSell(c) }, c.status === 'waiting' ? 'Review' : 'Open order'),
-              c.status === 'ready' && h('button', { id: `served-${c.order_id}`, class: 'go', onclick: run(async () => {
-                const mark = async status => { for (const id of c.ready) await api(`/api/lines/${id}/status`, { status }); await draw(); };
-                await mark('served');
-                toast(`${place(c)} served`, false, { label: 'Undo', run: run(() => mark('ready')) });
-              }) }, 'Mark served')))),
+          jobs.map(c => jobCard(c, draw)),
           !jobs.length && h('p', { class: 'muted' }, 'Nothing here.'))));
   };
   const draw = async () => {
-    data = await Promise.all([api('/api/floor'), api('/api/calls'), me.role === 'captain' ? null : api('/api/shift')]);
+    data = await Promise.all([api('/api/floor'), api('/api/calls'), me.role === 'captain' ? null : api('/api/shift'), me.role === 'owner' ? api('/api/insights') : null]);
     const next = JSON.stringify(data);
     if (next !== seen) { seen = next; turned = turnedOnFloor(data[0].tables); paint(); }
   };
@@ -251,7 +283,26 @@ const art = (item, category) => {
   return h('span', { class: `itemArt tone${item.id % 4}` }, h('img', { src: `data:image/svg+xml,${encodeURIComponent(svg)}`, alt: '' }));
 };
 
+// Simple or Advanced, and the period picked there, kept while the screen is left and come back to
+let advanced = false, period = 'week';
+async function advancedPage() {
+  let seen = '';
+  const draw = async () => {
+    const data = await api(`/api/advanced?range=${period}`);
+    const next = JSON.stringify(data);
+    if (next === seen) return;
+    seen = next;
+    show(h('div', { class: 'todayHead' }, h('h1', {}, 'Overview'),
+        h('div', { class: 'row' }, h('button', { id: 'view', class: 'soft', onclick: () => { advanced = false; route(); } }, icon('Settings'), 'Simple view'),
+          h('button', { id: 'sell-new', class: 'primary', onclick: () => openSell({ type: 'dine' }) }, icon('Plus'), 'New order'))),
+      advancedView(data, icon, { claude: () => api('/api/debrief/ai', {}), range: run(key => { period = key; return draw(); }) }));
+  };
+  await draw();
+  every(15000, draw);
+}
+
 async function overviewPage() {
+  if (advanced) return advancedPage();
   let seen = '';
   const paint = (o, floor, findings, hours) => {
     const average = Math.round(o.week.slice(0, 6).reduce((s, d) => s + d.total, 0) / 6);
@@ -280,7 +331,8 @@ async function overviewPage() {
     const turned = turnedOnOverview(floor.tables);
     show(h('div', { class: 'todayHead' },
         h('div', {}, h('span', { class: 'kicker' }, `Owner workspace / ${date(o.week[6].date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`), h('h1', {}, `Today at ${me.settings.name}`)),
-        h('div', { class: 'row' }, h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, icon('Expenses'), 'Add expense'),
+        h('div', { class: 'row' }, h('button', { id: 'view', class: 'soft', onclick: () => { advanced = true; route(); } }, icon('Reports'), 'Advanced view'),
+          h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, icon('Expenses'), 'Add expense'),
           h('button', { id: 'sell-new', class: 'primary', onclick: () => openSell({ type: 'dine' }) }, icon('Plus'), 'New order'))),
       h('div', { class: 'daily' },
         metric(0, 'Sales', 'Billed sales', rs(o.sales), (o.bills ? `${o.bills} paid ${o.bills === 1 ? 'bill' : 'bills'} · ${rs(o.average)} average` : 'No paid bills yet') + (o.free.bills ? ` · ${o.free.bills} no-charge` : ''), '#bills'),
@@ -506,7 +558,7 @@ async function sell() {
 }
 
 const kept = (fields, typed) => fields.map(f => ({ ...f, value: typed?.[f.name] ?? f.value }));
-const CHECK_BILLS = 'No reply from the server. Check Bills before trying again.';
+const CHECK_BILLS = 'No reply from the server. Check Orders before trying again.';
 async function payDialog(orderId) {
   let { order, subtotal, total } = await api(`/api/orders/${orderId}`);
   const post = body => api(`/api/orders/${orderId}/bill`, body);
@@ -594,39 +646,98 @@ async function billDialog(uid, note = '', phone = '') {
   if (go) printNode(receipt(bill, bill.restaurant, link));
 }
 
+/* ---------- takeaway counter ---------- */
+async function takeawayPage() {
+  let seen = '';
+  const draw = async () => {
+    const { queue } = await api('/api/floor');
+    const list = queue.filter(c => c.type === 'takeaway');
+    const next = JSON.stringify(list);
+    if (next === seen) return;
+    seen = next;
+    const readyUp = c => ['preparing', 'new'].includes(c.status) && h('button', { id: `ready-${c.order_id}`, class: 'go', onclick: run(async () => {
+      const lines = (await api('/api/kitchen')).filter(l => l.order_id === c.order_id && l.kitchen !== 'ready');
+      if (!lines.length) return toast('Send it to the kitchen first', true);
+      for (const l of lines) await api(`/api/lines/${l.id}/status`, { status: 'ready' });
+      await draw();
+    }) }, 'Mark ready');
+    show(h('h1', {}, 'Takeaway'),
+      h('div', { class: 'boardLead' }, h('div', { class: 'grow' }, h('h2', {}, 'Pickup counter'), h('small', {}, `${count(list.length, 'order')} open · ${rs(list.reduce((s, c) => s + c.total, 0))}`)),
+        h('button', { id: 'takeaway', class: 'primary', onclick: () => openSell({ type: 'takeaway' }) }, icon('Bag'), 'New takeaway')),
+      h('div', { class: 'counter' }, list.map(c => jobCard(c, draw, readyUp(c)))),
+      !list.length && h('p', { class: 'muted' }, 'No takeaway orders waiting.'));
+  };
+  await draw();
+  every(5000, draw);
+}
+
 /* ---------- kitchen ---------- */
+const clock = since => {
+  const s = Math.max(0, Math.floor((Date.now() - new Date(since)) / 1000));
+  return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
 async function kitchen() {
   const next = { new: 'preparing', preparing: 'ready', ready: 'served' };
-  let seen = '';
-  // the same 15 minutes the overview calls late
-  const waited = t => {
-    const minutes = Math.floor((Date.now() - new Date(t[0].sent_at)) / 60000);
-    return t.some(l => l.kitchen !== 'ready') && minutes >= 15 && h('span', { class: 'badge bad' }, `${minutes} min`);
+  let seen = '', history = false, data;
+  const mark = async (lines, status) => { for (const l of lines) await api(`/api/lines/${l.id}/status`, { status }); await draw(); };
+  // ticket numbers restart each morning, so the order is part of the key
+  const group = lines => Object.values(Object.groupBy(lines, l => `${l.order_id}:${l.kot}`));
+  const where = t => (t[0].table_name ? `Table ${t[0].table_name}` : `${t[0].type === 'delivery' ? 'Delivery' : 'Token'} ${t[0].token}`);
+  const ticket = t => {
+    const status = history ? 'served' : t.every(l => l.kitchen === 'ready') ? 'ready' : t.some(l => l.kitchen !== 'new') ? 'preparing' : 'new';
+    // the same 15 minutes the overview calls late
+    const late = !history && status !== 'ready' && Date.now() - new Date(t[0].sent_at) >= 15 * 60000;
+    const whole = to => run(async () => {
+      const before = t.map(l => ({ ...l }));
+      await mark(to === 'ready' && !history ? t.filter(l => l.kitchen !== 'ready') : t, to);
+      toast(`${where(t)}: ${to}`, false, { label: 'Undo', run: run(async () => { for (const l of before) await api(`/api/lines/${l.id}/status`, { status: l.kitchen }); await draw(); }) });
+    });
+    return h('article', { class: late ? 'ticket late' : 'ticket', 'data-status': status },
+      h('div', { class: 'top' }, h('b', {}, where(t)), history ? h('span', { class: 'timer' }, 'Served') : h('span', { class: 'timer', 'data-since': t[0].sent_at, title: late ? 'Over 15 minutes' : 'Time since sent' }, clock(t[0].sent_at))),
+      h('small', { class: 'meta' }, `KOT ${t[0].kot} · ${t[0].sent_at.slice(11, 16)} · ${t[0].type}${late ? ' · late' : ''}`),
+      t[0].order_note && h('p', { class: 'hint' }, t[0].order_note),
+      h('ul', {}, t.map(l => h('li', {}, h(history ? 'span' : 'button', { id: `kline-${l.id}`, class: `kline ${l.kitchen}`, onclick: !history && run(async () => {
+        const to = next[l.kitchen], from = l.kitchen;
+        await mark([l], to);
+        if (to === 'served') toast(`Served: ${l.qty} × ${l.name}`, false, { label: 'Undo', run: run(() => mark([l], from)) });
+      }) }, h('b', {}, `${l.qty}×`), h('span', {}, l.name, l.note && h('em', {}, l.note), !history && h('small', {}, l.kitchen)))))),
+      h('button', { id: `whole-${t[0].order_id}-${t[0].kot}`, class: history ? 'soft' : 'go', onclick: whole(history ? 'ready' : status === 'ready' ? 'served' : 'ready') },
+        history ? 'Bring back' : status === 'ready' ? 'All served' : 'All ready'));
+  };
+  const paint = () => {
+    const [live, served, stats] = data;
+    const tickets = group(history ? served : live);
+    if (history) tickets.reverse();
+    const waiting = group(live).filter(t => t.some(l => l.kitchen !== 'ready'));
+    const longest = Math.max(0, ...waiting.map(t => Math.floor((Date.now() - new Date(t[0].sent_at)) / 60000)));
+    show(h('h1', {}, 'Kitchen tickets'),
+      tabs([['live', `Live · ${group(live).length}`], ['history', `History · ${group(served).length}`]], history ? 'history' : 'live', k => { history = k === 'history'; paint(); }),
+      h('p', { class: 'muted' }, history ? 'Served today, newest first.' : 'Tap a dish to move it on: new, preparing, ready, served.'),
+      stats && h('div', { class: 'daily compact' },
+        tile(0, 'Kitchen', 'Waiting now', String(waiting.length), `${count(waiting.flat().filter(l => l.kitchen !== 'ready').length, 'line')} to make`),
+        tile(longest >= 15 ? 'Alert' : 1, 'Time', 'Longest wait', ago(longest), 'Late after 15 minutes'),
+        tile(2, 'Orders', 'Made today', String(stats.kitchen.dishes), `dishes on ${count(stats.kitchen.tickets, 'ticket')}`)),
+      h('div', { class: 'tickets' }, tickets.map(ticket)),
+      !tickets.length && h('p', {}, history ? 'Nothing served yet today.' : 'No tickets waiting.'),
+      stats && rotator('kitchen', [
+        { tab: 'By hour', title: 'Tickets by hour today', note: 'When the kitchen is busy', kind: 'bars', empty: 'No tickets yet today.', data: stats.kitchen.hours.map(x => ({ label: x.hour, value: x.n, text: String(x.n) })) },
+        { tab: 'Most made', title: 'Most made today', note: 'Dishes sent to the kitchen', kind: 'ranks', empty: 'Nothing made yet today.', data: stats.kitchen.top.map(x => ({ label: x.name, value: x.qty, text: String(x.qty) })) },
+      ]));
   };
   const draw = async () => {
-    const lines = await api('/api/kitchen');
-    const state = JSON.stringify([lines, Math.floor(Date.now() / 60000)]);
+    const fresh = await Promise.all([api('/api/kitchen'), api('/api/kitchen?served'), me.role === 'owner' ? api('/api/insights') : null]);
+    const state = JSON.stringify([fresh, Math.floor(Date.now() / 60000)]);
     if (state === seen) return;
     seen = state;
-    const tickets = Object.values(Object.groupBy(lines, l => `${l.order_id}:${l.kot}`)); // ticket numbers restart each morning
-    show(h('h1', {}, 'Kitchen tickets'), h('p', { class: 'muted' }, 'Tap a dish to move it: new → preparing → ready → served.'),
-      h('div', { class: 'cards' }, tickets.map(t => {
-        const status = t.every(l => l.kitchen === 'ready') ? 'ready' : t.some(l => l.kitchen !== 'new') ? 'preparing' : 'new';
-        return h('div', { class: 'job', 'data-status': status },
-          h('div', { class: 'top' }, h('b', {}, t[0].table_name ? `Table ${t[0].table_name}` : `Token ${t[0].token}`), waited(t), h('span', { class: 'state' }, h('i'), { new: 'New', preparing: 'Preparing', ready: 'Ready' }[status])),
-          h('small', { class: 'muted' }, `KOT ${t[0].kot} · ${t[0].sent_at.slice(11, 16)} · ${t[0].type}`), t[0].order_note && h('p', { class: 'hint' }, t[0].order_note),
-          t.map(l => h('button', { id: `kline-${l.id}`, class: `kline ${l.kitchen}`, onclick: run(async () => {
-            const to = next[l.kitchen];
-            const mark = async status => { await api(`/api/lines/${l.id}/status`, { status }); await draw(); };
-            await mark(to);
-            if (to === 'served') toast(`Served: ${l.qty} × ${l.name}`, false, { label: 'Undo', run: run(() => mark('ready')) });
-          }) },
-            h('b', {}, `${l.qty} × ${l.name}`), l.note && h('div', {}, l.note), h('div', { class: 'muted' }, l.kitchen))));
-      })),
-      !tickets.length && h('p', {}, 'No tickets waiting.'));
+    data = fresh;
+    paint();
   };
   await draw();
   every(3000, draw);
+  const tick = setInterval(() => {
+    if (!main.querySelector('.tickets')) return clearInterval(tick); // the screen was left
+    for (const el of document.querySelectorAll('[data-since]')) el.textContent = clock(el.dataset.since);
+  }, 1000);
 }
 
 /* ---------- deliveries ---------- */
@@ -655,26 +766,57 @@ async function deliveries() {
   every(5000, draw);
 }
 
-/* ---------- bills ---------- */
-async function bills(date = day()) {
-  const rows = await api(`/api/bills?date=${date}`);
+/* ---------- orders: every bill of a day ---------- */
+const PAY = { cash: 'Cash', upi: 'UPI', card: 'Card', wallet: 'Wallet', points: 'Points', due: 'Due', nc: 'No charge' };
+async function bills(date = day(), only = 'all') {
+  const [rows, floorNow] = await Promise.all([api(`/api/bills?date=${date}`), date === day() ? api('/api/floor') : null]);
+  const modes = b => JSON.parse(b.payments).map(p => p.mode);
+  const kept = rows.filter(b => !b.cancel_reason);
   const cancel = b => run(async () => {
     const v = await ask(`Cancel bill ${b.fy}/${b.number}`, [{ name: 'reason', label: 'Reason', required: true }], 'Cancel the bill',
       h('p', { class: 'muted' }, 'The bill stays on record. Its order reopens so you can bill it again.'));
-    if (v) { await api(`/api/bills/${b.uid}/cancel`, v); await bills(date); }
+    if (v) { await api(`/api/bills/${b.uid}/cancel`, v); await bills(date, only); }
   });
-  const find = e => { const q = e.target.value.toLowerCase(); for (const r of main.querySelectorAll('.billRow')) r.hidden = !r.firstChild.textContent.toLowerCase().includes(q); };
-  show(h('h1', {}, 'Bills'),
+  const find = e => { const q = e.target.value.toLowerCase(); for (const r of main.querySelectorAll('.orderRow')) r.hidden = !r.firstChild.textContent.toLowerCase().includes(q); };
+  const filters = [['all', `All · ${rows.length}`], ...Object.entries(PAY).map(([k, label]) => [k, label, rows.filter(b => !b.cancel_reason && modes(b).includes(k)).length]).filter(f => f[2]).map(([k, label, n]) => [k, `${label} · ${n}`]),
+    ...(rows.length > kept.length ? [['cancelled', `Cancelled · ${rows.length - kept.length}`]] : [])];
+  const shown = rows.filter(b => only === 'all' || (only === 'cancelled' ? b.cancel_reason : !b.cancel_reason && modes(b).includes(only)));
+  const total = kept.filter(b => !modes(b).includes('nc')).reduce((s, b) => s + b.total, 0), paying = kept.filter(b => !modes(b).includes('nc')).length;
+  const pending = floorNow?.queue || [];
+  const card = b => {
+    const pay = b.cancel_reason ? 'cancelled' : modes(b)[0];
+    const where = b.table_name ? (/^\d+$/.test(b.table_name) ? `T${b.table_name}` : b.table_name) : b.type === 'delivery' ? 'DL' : 'TK';
+    const minutes = b.opened_at ? Math.max(0, Math.round((new Date(b.created_at) - new Date(b.opened_at)) / 60000)) : null;
+    return h('div', { class: 'orderRow' },
+      h('button', { id: `bill-${b.uid}`, class: 'orderCard', 'data-pay': pay, onclick: run(() => billDialog(b.uid)) },
+        h('span', { class: 'where' }, where),
+        h('span', { class: 'grow' }, h('b', {}, b.customer || (b.table_name ? `Table ${b.table_name}` : b.type[0].toUpperCase() + b.type.slice(1))),
+          h('small', {}, [`${b.fy}/${b.number}`, b.created_at.slice(11, 16), minutes != null && ago(minutes), b.user].filter(Boolean).join(' · ')),
+          b.cancel_reason && h('small', {}, `Cancelled: ${b.cancel_reason}`)),
+        h('span', { class: 'side' }, h('strong', {}, rs(b.total)), h('em', {}, b.cancel_reason ? 'Cancelled' : modes(b).map(m => PAY[m] || m).join(' + ')))),
+      me.role === 'owner' && !b.cancel_reason && h('button', { class: 'danger', 'aria-label': `Cancel bill ${b.fy}/${b.number}`, onclick: cancel(b) }, 'Cancel'));
+  };
+  const amounts = Object.entries(PAY).map(([k, label]) => ({ label, value: kept.flatMap(b => JSON.parse(b.payments)).filter(p => p.mode === k).reduce((s, p) => s + p.amount, 0) })).filter(x => x.value).map(x => ({ ...x, text: rs(x.value) }));
+  const hourly = Object.entries(Object.groupBy(kept, b => b.created_at.slice(11, 13))).sort().map(([hour, list]) => ({ label: `${hour}:00`, value: list.length, text: String(list.length) }));
+  const kinds = Object.entries(Object.groupBy(kept, b => b.type)).map(([type, list]) => ({ label: { dine: 'Dine in', takeaway: 'Takeaway', delivery: 'Delivery' }[type], value: list.reduce((s, b) => s + b.total, 0), text: `${rs(list.reduce((s, b) => s + b.total, 0))} · ${list.length}` }));
+  show(h('h1', {}, 'Orders'),
     h('div', { class: 'row' }, h('input', { type: 'date', value: date, 'aria-label': 'Date', onchange: e => bills(e.target.value) }),
       h('input', { class: 'grow', placeholder: 'Find bill, customer, table or payment', 'aria-label': 'Find a bill', oninput: find })),
-    h('div', { class: 'card' }, rows.map(b => h('div', { class: 'review billRow' },
-      h('div', { class: 'grow' }, h('b', {}, [`${b.fy}/${b.number}`, b.table_name ? `Table ${b.table_name}` : b.type, b.customer].filter(Boolean).join(' · ')),
-        h('div', { class: 'muted' }, `${b.created_at.slice(11, 16)} · ${b.user} · ${JSON.parse(b.payments).map(p => ({ nc: 'no charge', due: 'on account' })[p.mode] || p.mode).join(', ')}`),
-        b.cancel_reason && h('span', { class: 'badge bad' }, `cancelled: ${b.cancel_reason}`)),
-      h('b', {}, rs(b.total)),
-      h('button', { onclick: run(() => billDialog(b.uid)) }, 'View'),
-      me.role === 'owner' && !b.cancel_reason && h('button', { class: 'danger', onclick: cancel(b) }, 'Cancel'))),
-    !rows.length && h('p', { class: 'muted' }, 'No bills on this day.')));
+    me.role === 'owner' && h('div', { class: 'daily compact' },
+      tile(0, 'Sales', 'Billed', rs(total), count(paying, 'paid bill')),
+      tile(1, 'Orders', 'Average bill', rs(paying ? Math.round(total / paying) : 0), 'No-charge left out'),
+      tile(2, 'Customer Dues', 'On account', rs(amounts.find(x => x.label === 'Due')?.value || 0), 'Still to be collected from this day’s bills')),
+    me.role === 'owner' && kept.length > 0 && rotator('orders', [
+      { tab: 'Paid by', title: 'How it was paid', note: `${count(kept.length, 'bill')}`, kind: 'ranks', data: amounts },
+      { tab: 'By hour', title: 'Bills by hour', note: 'When the day was busy', kind: 'bars', data: hourly },
+      { tab: 'Order type', title: 'Where it was eaten', note: 'Amount and number of bills', kind: 'ranks', data: kinds },
+    ]),
+    pending.length > 0 && h('a', { id: 'still-open', class: 'takeCard', href: '#floor', 'data-status': 'preparing' },
+      h('i', { class: 'takeIcon' }, icon('Time')), h('span', { class: 'grow' }, h('b', {}, `${count(pending.length, 'order')} still open`), h('small', {}, 'Not billed yet. See them on Tables.')),
+      h('span', { class: 'side' }, h('strong', {}, rs(pending.reduce((s, c) => s + c.total, 0))))),
+    rows.length > 0 && tabs(filters, only, k => run(() => bills(date, k))()),
+    h('div', { class: 'orderList' }, shown.map(card)),
+    !rows.length && h('p', { class: 'muted' }, 'No bills on this day.'));
 }
 
 /* ---------- customer dues ---------- */
@@ -891,9 +1033,17 @@ async function stockPage(tab = 'shelf') {
     (boxes[boxes.indexOf(e.target) + 1] || document.getElementById('save-count')).focus();
   };
 
+  // the bar is full at three times the warning level, or at what is there if that is more; the mark is the warning level
+  const level = i => {
+    const full = Math.max(i.stock, i.low_at * 3, 1e-9);
+    return h('span', { class: 'level', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(0, Math.round((i.stock / full) * 100))}%` }), i.low_at > 0 && h('u', { style: `left:${Math.round((i.low_at / full) * 100)}%` }));
+  };
+  const chip = i => (!i.low ? 'In stock' : coming.has(i.id) ? 'On order' : i.stock <= 0 ? 'Run out' : 'Reorder');
   const row = i => h('li', { id: `ing-${i.id}`, class: basket.has(i.id) ? 'picked' : null },
-    h('span', { class: 'what' }, h('b', {}, i.name), h('small', {}, [i.days_left == null ? 'No recent use' : `About ${count(i.days_left, 'day')} left`, i.low_at > 0 && `warns at ${qtyText(i.low_at, i.unit)}`].filter(Boolean).join(' · '))),
+    h('span', { class: 'head' }, h('b', {}, i.name), h('em', {}, chip(i))),
     h('strong', {}, i.stock < 0 ? 'Recount' : qtyText(i.stock, i.unit)),
+    level(i),
+    h('small', {}, [i.low_at > 0 && `Alert at or below ${qtyText(i.low_at, i.unit)}`, i.days_left == null ? 'No recent use' : `about ${count(i.days_left, 'day')} left`].filter(Boolean).join(' · ')),
     tab === 'count'
       ? h('input', { type: 'number', step: 'any', min: 0, inputmode: 'decimal', 'data-count-of': i.id, 'aria-label': `Counted ${i.name} in ${i.unit}`, placeholder: `count (${i.unit})`, onkeydown: nextBox, onchange: e => {
           e.target.dataset.request = newId();
@@ -917,7 +1067,11 @@ async function stockPage(tab = 'shelf') {
       owner && items.length > 0 && h('button', { onclick: add('recipes') }, 'Add recipe')),
     toArrive > 0 && h('p', { class: 'hint' }, `${count(toArrive, 'order')} still to arrive. `, h('button', { onclick: run(() => stockPage('orders')) }, 'Mark received')),
     owner && items.length > 0 && !recipes.length && h('p', { class: 'hint' }, 'No recipes yet, so stock does not fall on its own when a dish is sold.'),
-    ...(items.length ? groups.filter(([, , list]) => list.length).map(([key, label, list]) => h('section', { class: `stockGroup ${key}` }, h('h2', {}, `${label} · ${list.length}`), h('ul', { class: 'card' }, list.map(row))))
+    owner && items.length > 0 && tab !== 'count' && h('div', { class: 'card shelfShare' },
+      h('h2', {}, 'The shelf at a glance'),
+      h('div', { class: 'share', 'aria-hidden': 'true' }, groups.filter(([, , list]) => list.length).map(([key, , list]) => h('i', { class: key, style: `flex:${list.length}` }))),
+      h('ul', {}, groups.map(([key, label, list]) => h('li', {}, h('i', { class: key }), `${label} `, h('b', {}, list.length))))),
+    ...(items.length ? groups.filter(([, , list]) => list.length).map(([key, label, list]) => h('section', { class: `stockGroup ${key}` }, h('h2', {}, `${label} · ${list.length}`), h('ul', { class: 'stockCards' }, list.map(row))))
       : [h('div', { class: 'card' }, h('h2', {}, 'The shelf is empty'), h('p', { class: 'muted' }, 'Add your ingredients, then a recipe for each dish. Every sale then lowers the stock on its own.'))]),
     basket.size > 0 && tab !== 'count' && h('div', { class: 'basket' }, h('span', { class: 'grow' }, `${count(basket.size, 'ingredient')} picked: ${items.filter(i => basket.has(i.id)).map(i => `${basket.get(i.id)} ${i.unit} ${i.name}`).join(', ')}`), h('button', { class: 'primary', onclick: newOrder }, 'Make purchase order'))];
 
@@ -1202,8 +1356,9 @@ async function settings() {
 /* ---------- shell ---------- */
 const PAGES = {
   overview: ['Overview', overviewPage, ['owner'], 'Overview', 'Workspace'], floor: ['Tables', floorPage, ['owner', 'cashier', 'captain'], 'Tables', 'Workspace'],
-  sell: ['Sell', sell, ['owner', 'cashier', 'captain'], 'Bag', 'Workspace'], kitchen: ['Kitchen', kitchen, ['owner', 'cashier', 'captain', 'kitchen'], 'Kitchen', 'Workspace'],
-  bills: ['Bills', bills, ['owner', 'cashier'], 'Orders', 'Workspace'], customers: ['Customers', customers, ['owner', 'cashier'], 'Customers', 'Workspace'],
+  sell: ['Sell', sell, ['owner', 'cashier', 'captain'], 'Plus', 'Workspace'], kitchen: ['Kitchen', kitchen, ['owner', 'cashier', 'captain', 'kitchen'], 'Kitchen', 'Workspace'],
+  bills: ['Orders', () => bills(), ['owner', 'cashier'], 'Orders', 'Workspace'], takeaway: ['Takeaway', takeawayPage, ['owner', 'cashier', 'captain'], 'Bag', 'Workspace'],
+  customers: ['Customers', customers, ['owner', 'cashier'], 'Customers', 'Workspace'],
   stock: ['Pantry', () => stockPage(), ['owner', 'cashier'], 'Inventory', 'Operations'], dues: ['Dues', duesPage, ['owner', 'cashier'], 'Customer Dues', 'Operations'],
   expenses: ['Expenses', expensesPage, ['owner', 'cashier'], 'Expenses', 'Operations'],
   bookings: ['Bookings', bookings, ['owner', 'cashier', 'captain'], 'Date', 'Operations'], delivery: ['Delivery', deliveries, ['owner', 'cashier', 'captain'], 'Time', 'Operations'],

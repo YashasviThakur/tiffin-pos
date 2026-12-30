@@ -40,12 +40,13 @@ Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds t
 - Dine in, takeaway and delivery billing, with phone orders marked as such and a guest count per table.
 - Sizes, add-ons, item photos, discounts, and delivery, packing or service charges.
 - Split payment by cash, card, UPI, wallet or points, with loyalty and e-bills.
-- Kitchen screen and printed tickets, rider assignment and delivery status.
+- Kitchen screen with ticket timers and a history of what was served, printed tickets, rider assignment and delivery status.
+- An Orders screen with every bill of a day, filtered by how it was paid, and a Takeaway counter for packed orders.
 - A pantry list that drops with each sale from recipes, with what has run out or needs buying at the top, shelf counts, purchase orders, vendor bills and what you still owe.
 - Menu switches to take a dish or a whole section off, a serial code for every item, and CSV export and import.
 - A customer dashboard, with one payment clearing a customer's oldest bills first.
 - Table bookings with pre-orders, customer feedback, expenses, reports and an audit log.
-- A table board with timers and a service queue, and an overview of the day for the owner.
+- A table board with timers and a service queue, and an overview of the day for the owner. **Advanced view** shows collections, payment mix, busy hours, top sellers, profit and loss and table turnover for today, 7 days, 30 days or the month. The owner also gets charts under Tables, Kitchen and Orders.
 - Bills on a customer's account, collected later in parts, and no-charge bills that need the owner.
 - A cash count at the end of each shift, and ledgers for cash, UPI, card and dues. Bills on account earn no loyalty points.
   The Tally export holds sales only, so record collections of dues in Tally by hand.

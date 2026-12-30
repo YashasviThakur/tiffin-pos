@@ -825,3 +825,33 @@ test('the debrief puts what cannot wait first', async () => {
   await ok(owner(`/api/orders/${order.id}/void`, { reason: 'test' }));
   await ok(owner(`/api/e/ingredients/${cream}`, { active: false }));
 });
+
+test('the advanced view agrees with the bills, and only the owner sees it', async () => {
+  const before = await ok(owner('/api/advanced?range=week'));
+  const order = await ok(cashier('/api/orders', { type: 'dine', table_id: ids.table, lines: [{ item_id: ids.dosa, qty: 2 }] }));
+  await ok(cashier(`/api/orders/${order.id}/kot`, {}));
+  assert.ok((await ok(owner('/api/insights'))).kitchen.dishes >= 2);
+  const { total } = (await ok(owner('/api/floor'))).queue.find(c => c.order_id === order.id);
+  await ok(cashier(`/api/orders/${order.id}/bill`, { payments: [{ mode: 'upi', amount: total }] }));
+  const after = await ok(owner('/api/advanced?range=week'));
+  assert.equal(after.orders, before.orders + 1);
+  assert.equal(after.collections.amount, before.collections.amount + total);
+  assert.equal(after.collections.amount, after.points.reduce((s, p) => s + p.amount, 0));
+  assert.equal(after.collections.amount, after.mix.reduce((s, m) => s + m.amount, 0));
+  assert.ok(after.pnl.revenue > before.pnl.revenue && after.pnl.revenue - before.pnl.revenue < total); // tax is not revenue
+  assert.equal(after.pnl.profit, after.pnl.revenue - after.pnl.spent - after.pnl.bought);
+  assert.equal(after.byTime.reduce((s, n) => s + n, 0), after.orders);
+  assert.ok((await ok(owner('/api/insights'))).tables.find(t => t.name === 'T1').bills >= 1);
+  for (const range of ['today', 'days30', 'month']) await ok(owner(`/api/advanced?range=${range}`));
+  assert.equal((await owner('/api/advanced?range=year')).status, 400);
+  assert.equal((await cashier('/api/advanced')).status, 403);
+  assert.equal((await cashier('/api/insights')).status, 403);
+  // what has been served leaves the live kitchen list and shows under History
+  const served = (await ok(owner('/api/kitchen'))).filter(l => l.order_id === order.id);
+  assert.ok(served.length >= 1);
+  await ok(owner(`/api/lines/${served[0].id}/status`, { status: 'served' }));
+  assert.ok(!(await ok(owner('/api/kitchen'))).some(l => l.id === served[0].id));
+  assert.ok((await ok(owner('/api/kitchen?served'))).some(l => l.id === served[0].id));
+  assert.ok((await ok(owner('/api/bills'))).every(b => b.opened_at));
+});
+

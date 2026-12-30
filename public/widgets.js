@@ -19,7 +19,7 @@ let written = null, asking = null;
  * findings: [{ tone: 'urgent' | 'warn' | 'good', title, detail, href, act }], most urgent first.
  * act: what to do instead of following href, for a finding about the screen already open.
  * ask: present only for an owner on the overview; resolves to { text }.
- * brief: the overview's short card instead of the list, { mark, text }.
+ * brief: the overview's short card instead of the list, { mark, text }, or { mark, body } for the Advanced view.
  */
 export function debrief(findings, ask, brief) {
   const [first, ...rest] = findings;
@@ -27,13 +27,13 @@ export function debrief(findings, ask, brief) {
   const link = f => ({ href: f.href, onclick: f.act && (e => { e.preventDefault(); f.act(); }) });
   const paint = () => box.replaceChildren(...[
     brief ? h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'AI debrief'), brief.mark) : h('h2', {}, 'AI debrief'),
-    ...(brief ? [h('p', {}, brief.text)] : [
+    ...(brief ? [brief.body || h('p', {}, brief.text)] : [
       first ? h('a', { class: `lead ${first.tone}`, ...link(first) }, h('b', {}, first.title), h('small', {}, first.detail)) : h('p', {}, 'Nothing to report yet.'),
       h('ul', {}, rest.slice(0, 4).map(f => h('li', { class: f.tone }, h('a', link(f), h('b', {}, f.title), h('small', {}, f.detail))))),
     ]),
     ask && written && h('blockquote', {}, written.text),
     h('div', { class: 'row source' },
-      h('small', { class: 'grow' }, ask && written ? `Written by Claude at ${written.at}. The list above is worked out without AI.` : 'Worked out from today’s records. No AI used.'),
+      h('small', { class: 'grow' }, ask && written ? `Written by Claude at ${written.at}. The list above is worked out without AI.` : brief?.body ? 'Worked out from your records. No AI used.' : 'Worked out from today’s records. No AI used.'),
       ask && h('button', { id: 'ask-claude', disabled: !!asking, onclick: run(async () => {
         asking ||= ask().then(({ text }) => { written = { text, at: new Date().toTimeString().slice(0, 5) }; }).finally(() => { asking = null; });
         const answer = asking;
@@ -49,7 +49,7 @@ export function debrief(findings, ask, brief) {
 const bars = data => {
   const max = Math.max(1, ...data.map(d => d.value));
   return h('div', { class: 'bars', 'aria-hidden': 'true', style: `--n:${data.length}` }, data.map((d, i) =>
-    h('div', { title: `${d.label}: ${d.text}`, class: d.mark ? 'mark' : '' },
+    h('div', { title: `${d.label}: ${d.text}`, class: !d.value ? 'none' : d.mark || (d.value === max && !data.some(x => x.mark)) ? 'mark' : '' },
       h('b', {}, data.length > 9 && d.value !== max && !d.mark ? '' : d.text),
       h('i', { style: `height:${Math.round((d.value / max) * 130)}px` }), h('span', {}, d.label))));
 };
@@ -57,7 +57,7 @@ const bars = data => {
 const ranks = data => {
   const max = Math.max(1, ...data.map(d => d.value));
   return h('div', { class: 'ranks', 'aria-hidden': 'true' }, data.map((d, i) =>
-    h('div', {}, h('span', {}, d.label), h('i', { style: `width:${Math.max(2, Math.round((d.value / max) * 100))}%` }), h('b', {}, d.text))));
+    h('div', { class: !d.value ? 'none' : d.value === max ? 'mark' : '' }, h('span', {}, d.label), h('i', { style: `width:${d.value ? Math.max(2, Math.round((d.value / max) * 100)) : 0}%` }), h('b', {}, d.text))));
 };
 
 const ring = data => {
@@ -72,24 +72,23 @@ const ring = data => {
   });
   return h('div', { class: 'ring', 'aria-hidden': 'true' },
     svg('svg', { viewBox: '0 0 120 120' }, arcs),
-    h('ul', {}, data.map((d, i) => h('li', {}, h('i', { style: `background:${SERIES[i % 3]}` }), h('span', {}, d.label), h('b', {}, d.text)))));
+    h('ul', {}, data.map((d, i) => h('li', { class: d.value ? '' : 'none' }, h('i', { style: `background:${SERIES[i % 3]}` }), h('span', {}, d.label), h('b', {}, d.text), h('small', {}, total ? `${Math.round((d.value / total) * 100)}%` : '')))));
 };
 
-const CHARTS = { bars, ranks, ring };
-const chosen = {}; // id -> { at, playing }, so a refresh keeps the view being read
+export const CHARTS = { bars, ranks, ring };
+const chosen = {}; // id -> { at }, so a refresh keeps the view being read
 
 /**
  * slides: [{ tab, title, note, kind: 'bars' | 'ranks' | 'ring', data: [{ label, value, text, mark }], empty }].
- * The reader picks the view. It only moves on by itself after Auto-play is pressed, and not while being read.
+ * The reader picks the view; it never moves on by itself.
  */
 export function rotator(id, slides, link) {
-  const state = (chosen[id] ||= { at: 0, playing: false });
+  const state = (chosen[id] ||= { at: 0 });
   state.at %= slides.length;
   const title = h('h2', {}), note = h('small', { class: 'muted' }), stage = h('div', { class: 'stage' }), foot = h('p', { class: 'weekNote' }), rows = h('tbody', {});
-  const tabs = slides.map((s, i) => h('button', { type: 'button', id: `${id}-view-${i}`, onclick: () => { state.playing = false; go(i); } }, s.tab));
-  const play = h('button', { type: 'button', id: `${id}-play`, class: 'soft', onclick: () => { state.playing = !state.playing; go(state.at); } });
+  const tabs = slides.map((s, i) => h('button', { type: 'button', id: `${id}-view-${i}`, onclick: () => go(i) }, s.tab));
   const box = h('div', { class: 'card rotator' },
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, title, note), play, link),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, title, note), link),
     h('div', { class: 'chartTabs' }, tabs),
     stage, foot,
     h('details', {}, h('summary', {}, 'Show as a table'), h('table', {}, rows)));
@@ -103,12 +102,7 @@ export function rotator(id, slides, link) {
     stage.replaceChildren(s.data.some(d => d.value) ? CHARTS[s.kind](s.data) : h('p', { class: 'muted empty' }, s.empty || 'Nothing to show yet.'));
     rows.replaceChildren(...s.data.map(d => h('tr', {}, h('td', {}, d.label), h('td', { class: 'num' }, d.text))));
     tabs.forEach((tab, n) => tab.setAttribute('aria-pressed', String(n === i)));
-    play.textContent = state.playing ? 'Pause' : 'Auto-play';
   };
   go(state.at);
-  const timer = setInterval(() => {
-    if (!box.isConnected) return clearInterval(timer);
-    if (state.playing && !document.hidden && !document.querySelector('dialog[open]') && !stage.matches(':hover') && !box.querySelector('details[open]')) go((state.at + 1) % slides.length);
-  }, 8000);
   return box;
 }
