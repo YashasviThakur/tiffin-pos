@@ -9,14 +9,6 @@ return `<details class=me9><summary aria-label="Account: ${esc(staffName7())}"><
 document.addEventListener('click',e=>{for(let m of document.querySelectorAll('.me9[open]'))if(!m.contains(e.target))m.open=false})
 
 // ---- Tables -------------------------------------------------------------
-function seat8(t){
-let o=d.open[t],h=d.holds[t],s=o?.nc8?'NC pending':o?seatStatus(o):h?'Reserved':'Available'
-let body=o?`<strong>${money(total(o))}</strong><small>${esc(plainGuest8(o))} · ${qty7(o)} item${qty7(o)===1?'':'s'}</small>`
-:h?`<strong>${slotLabel8(h)}</strong><small>${esc(h.name)} · ${h.size} guests</small>`
-:`<span class=add9>${icon('Plus',22)}</span><small>Tap to seat</small>`
-return `<div class="tile9 ${tone9(s)}" data-place="${t}"><button onclick="seat(${t})"><span class=top9><b>Table ${t}</b>${o?`<em data-clock=${t}>${mins(o)} min</em>`:''}</span>
-<span class=body9>${body}</span><span class=bar9>${s}</span></button>${h&&o?bookFlag8(t):''}</div>`
-}
 function takeCard9(){
 let p=d.open[0],s=p?(p.nc8?'NC pending':seatStatus(p)):'Available'
 return `<button class="take9 ${tone9(s)}" onclick="seat(0)"><span class=takeIcon9>${icon('Takeaway',24)}</span>
@@ -93,7 +85,7 @@ let s=k.status==='Queued'?'Preparing':k.status,active=s==='Preparing',ready=s===
 let age=now()-k.time,done=k.readyAt?k.readyAt-k.time:null
 let clock=active?`<strong class=timer9 data-since="${k.time}">${span9(age)}</strong>`:`<strong class=timer9>${done===null?'—':span9(done)}</strong>`
 return `<article class="ticket9 s${s} ${active&&age>=15*60000?'late9':''}"><header><b>${hi(place(k.table),k.table?'टेबल '+k.table:'पार्सल')}</b>${clock}</header>
-<small class=meta9>#${k.number} · ${clock8(k.time)} · ${hi(s,s==='Preparing'?'बन रहा है':s==='Ready'?'तैयार':translate(s))}</small>
+<small class=meta9>${clock8(k.time)} · ${esc(k.guest||'—')}</small>
 ${k.note?.trim()?`<p class="notes9 whole9"><span>${hi('Whole order','पूरा ऑर्डर')}</span>${chips9(k.note)}</p>`:''}
 <ul>${k.items.filter(x=>x.qty).map(x=>`<li><b>${x.qty}×</b><span>${diet8(x)} ${translate(x.name)}${x.note?.trim()?`<em class=notes9>${chips9(x.note)}</em>`:''}</span></li>`).join('')}</ul>
 ${(k.returns||[]).map(r=>`<p class=returned9>${hi('Returned','वापस')} · ${r.qty}× ${translate(r.name)} · ${translate(r.reason)}</p>`).join('')}
@@ -109,7 +101,7 @@ function checkGuest7(action){
 let o=current(),k=action==='kot',c=customer(o.customer)
 if(!o.items.length||k&&!pending7(o))return
 let from=action==='edit'?'checkout7()':'pop.close()'
-sheet7(`<h2>${k?'Send to kitchen':'Customer'}</h2><p class=sub9>${place(table)} · ${k?pending7(o)+' new item'+(pending7(o)===1?'':'s'):qty7(o)+' item'+(qty7(o)===1?'':'s')+' · '+fmt(total(o))} · Server ${esc(o.openedBy.split(' · ')[0])}</p>
+sheet7(`<h2>${k?'Send to kitchen':'Customer'}</h2><p class=sub9>${place(table)} · ${k?pending7(o)+' new item'+(pending7(o)===1?'':'s'):qty7(o)+' item'+(qty7(o)===1?'':'s')+' · '+fmt(total(o))}</p>
 <form id=guest7><input type=hidden name=cid value="${o.customer||''}">
 ${phoneField7(o.phone||c?.phone)}
 <label>Customer name · optional<input name=gname autocomplete=off maxlength=64 placeholder="Type to find a customer" value="${esc(c?.name||o.guest||'')}"></label>

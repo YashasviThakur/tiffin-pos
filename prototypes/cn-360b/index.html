@@ -489,13 +489,13 @@ main[data-page=Billing] .productArea .grid{grid-template-columns:repeat(auto-fil
 
 
 /* Staff 09 · staff-side redesign: status colours without amber */
-.typeReady{--edge8:#0f8a5f;--bg8:#e4f6ee}
-.typePreparing{--edge8:#3457d5;--bg8:#e9eefc}
-.typeTopay,.typeNCpending{--edge8:#cb2f4e;--bg8:#fdeaee}
-.typeNewitems{--edge8:#7c43c4;--bg8:#f2eafc}
-.typeReserved{--edge8:#0b7285;--bg8:#e3f4f7}
-.typeServed,.typeSeated{--edge8:#4d6675;--bg8:#eaf0f3}
-.typeAvailable{--edge8:#b8aba0;--bg8:#fff}
+.typeReady,.stReady{--edge8:#3f9c79;--bg8:#d8f1e5;--ink8:#1d6b4f}
+.typePreparing,.stPreparing{--edge8:#5f93d3;--bg8:#dceafb;--ink8:#2b5b94}
+.typeTopay,.typeNCpending,.stTopay,.stNCpending{--edge8:#d9778a;--bg8:#fbe0e5;--ink8:#9c3a50}
+.typeNewitems,.stNewitems{--edge8:#9b80c9;--bg8:#eae1f8;--ink8:#614494}
+.typeReserved,.stReserved{--edge8:#55a0ab;--bg8:#d9eef0;--ink8:#25646d}
+.typeServed,.stServed,.stSeated{--edge8:#7f98a9;--bg8:#e4edf2;--ink8:#456072}
+.typeAvailable,.stAvailable{--edge8:#c3b2a3;--bg8:#fbf7f3;--ink8:#76665a}
 
 /* header: Back on the left; Home and account on the right */
 .staff7 .crew header>.row:last-child{justify-content:flex-end;gap:8px}
@@ -512,61 +512,60 @@ main[data-page=Billing] .productArea .grid{grid-template-columns:repeat(auto-fil
 .staff7 .crew header .me9>div button{justify-content:flex-start;background:#f5f1ed;border:0;color:#2b1e17;min-height:48px;padding:8px 12px;font-size:15px}
 
 /* takeaway comes first */
-.take9{display:flex;align-items:center;gap:12px;width:100%;margin:0 0 10px;padding:12px 14px;border-radius:18px;text-align:left;color:#2b1e17;background:#fff;border:2px solid var(--edge8);box-shadow:0 5px 14px #3a201012;justify-content:flex-start}
-.take9 .takeIcon9{display:grid;place-items:center;width:46px;height:46px;border-radius:14px;background:#4a2e20;color:#fff;flex:none}
-.take9 .takeText9{min-width:0;flex:1}.take9 b{display:block;font-size:18px}.take9 small{display:block;font-size:13px;font-weight:500;color:#6d5d52}
-.take9 .takeSide9{display:grid;justify-items:end;gap:3px}.take9 strong{font-size:19px;white-space:nowrap}
-.take9 em{font-style:normal;font-size:12px;font-weight:700;color:#fff;background:var(--edge8);border-radius:20px;padding:2px 10px}
-.take9 .new9{color:#4a2e20;font-size:16px}
-.room8 .capacity8{background:#fff;border:1px solid #e8e1dc}
+.take9{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:flex-start;gap:12px;width:100%;margin:0 0 10px;padding:11px 13px;border-radius:17px;text-align:left;color:#322117;background:linear-gradient(125deg,#fff,var(--bg8));border:1px solid color-mix(in srgb,var(--edge8) 45%,white);box-shadow:0 3px 8px #49332010}
+.take9:not(.typeAvailable):not(.typeReady):after{content:'';position:absolute;left:0;bottom:0;height:3px;width:35%;background:var(--edge8);animation:sweep7 2.7s ease-in-out infinite}
+.take9.typeReady{animation:ring7 1.7s 4}
+.take9 .takeIcon9{display:grid;place-items:center;width:44px;height:44px;border-radius:13px;background:linear-gradient(135deg,#8a6251,#5d3e31);color:#fff;flex:none}
+.take9 .takeText9{min-width:0;flex:1}.take9 b{display:block;font-size:17px}.take9 small{display:block;font-size:13px;font-weight:500;color:#6d5d52}
+.take9 .takeSide9{display:grid;justify-items:end;gap:4px}.take9 strong{font-size:18px;white-space:nowrap}
+.take9 em{font-style:normal;font-size:12px;font-weight:700;color:var(--ink8);background:#fff;border:1px solid color-mix(in srgb,var(--edge8) 45%,white);border-radius:20px;padding:2px 10px}
+.take9 .new9{color:#5d3e31;font-size:15px}
 
-/* table cards */
-.tile9{display:flex;flex-direction:column;min-width:0;border-radius:18px;overflow:hidden;background:var(--bg8);border:1.5px solid color-mix(in srgb,var(--edge8) 55%,white);box-shadow:0 4px 12px #3a201010}
-.tile9>button:first-child{display:flex;flex-direction:column;flex:1;width:100%;min-height:122px;padding:0;border:0;border-radius:0;background:none;color:#1f1612;text-align:left;gap:0;align-items:stretch}
-.tile9 .top9{display:flex;justify-content:space-between;align-items:center;gap:4px;padding:10px 12px 0}
-.tile9 .top9 b{font-size:15px}.tile9 .top9 em{font-style:normal;font-size:12px;font-weight:700;background:#fff;border-radius:20px;padding:2px 8px;white-space:nowrap}
-.tile9 .body9{display:flex;flex-direction:column;justify-content:center;flex:1;padding:4px 12px 8px;min-width:0}
-.tile9 .body9 strong{font-size:24px;letter-spacing:-.6px;line-height:1.15;white-space:nowrap}
-.tile9 .body9 small{font-size:12px;font-weight:600;color:#5d504a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tile9 .add9{color:#8b7568;height:26px}
-.tile9 .bar9{display:block;text-align:center;font-size:12px;font-weight:700;letter-spacing:.3px;padding:5px;background:var(--edge8);color:#fff}
-.tile9.typeAvailable{background:#fff;border-style:dashed;box-shadow:none}
-.tile9.typeAvailable .bar9{background:#f1ece8;color:#6b5b50}
-.tile9.typeReady{animation:ring7 1.7s 4}
-.staff7 .tile9 .flag8{border:0;border-radius:0;width:100%;font-size:12px;min-height:34px}
-@media(max-width:680px){.room8 .seatsGrid8{gap:10px}}
+/* table cards: the Staff 08 design, with larger amounts and soft status pills */
+.staff7 .room8 .tile8{border-radius:17px;animation-fill-mode:both}
+.staff7 .room8 .tile8>button:first-child{min-height:108px;align-content:space-between;gap:5px}
+.staff7 .room8 .tile8 button strong{font-size:21px;letter-spacing:-.4px}
+.staff7 .room8 .tile8 button:active{transform:scale(.97)}
+.staff7 .room8 .state{background:#ffffffc9;color:var(--ink8);border-radius:20px;padding:2px 9px 2px 7px;font-weight:700}
+.staff7 .room8 .state i{background:var(--edge8);animation:ping7 2s infinite}
+.staff7 .room8 .stAvailable i{animation:none}
 
-/* reservation and notices lose the yellow too */
-.staff7 .soon8{background:#e3f4f7;color:#075766;border:1px solid #6fb7c4}
-.notice8,.staff7 .who8{background:#eef1f8;color:#273556}
+/* reservation: a small chip and a small notice, never a banner over the page */
+.room8 .reservations8{justify-content:flex-start;margin:0 0 9px}
+.staff7 .reservations8 button{flex:0 0 auto;min-height:34px;padding:4px 12px;border-radius:20px;font-size:12px}
+.staff7 .soon8{background:#d9eef0;color:#25646d;border:1px solid #9accd3}
+.staff7 .toast7.alertBooking8{top:auto;bottom:calc(92px + env(safe-area-inset-bottom));left:auto;right:12px;width:max-content;max-width:calc(100% - 24px);margin:0;padding:9px 14px;font-size:13px;border-radius:13px;background:#fff;color:#25646d;border:1px solid #9accd3;box-shadow:0 8px 22px #2a14081f}
+.staff7 .alertBooking8:after{background:#55a0ab}
+.notice8,.staff7 .who8{background:#eef2f8;color:#34415e}
 
 /* service queue */
 .room8 .jobs8{background:#efebe8}
 
 /* kitchen grid: several tables at once */
 .kitchen9{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,164px),1fr));gap:10px;align-items:start}
-.ticket9{min-width:0;background:#fff;border:1.5px solid #c8d2f5;border-radius:16px;overflow:hidden;box-shadow:0 4px 12px #1b255010;display:flex;flex-direction:column}
-.ticket9>header{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:8px 10px;margin:0;min-height:0;background:#3457d5;color:#fff;position:static}
-.staff7 .crew .ticket9>header{position:static;margin:0;padding:8px 10px;background:#3457d5;min-height:0}
-.ticket9>header b{font-size:16px;white-space:nowrap}.ticket9 .timer9{font-size:19px;font-variant-numeric:tabular-nums}
-.ticket9 .meta9{padding:6px 10px 0;font-size:11px;color:#6a6470}
-.ticket9 ul{list-style:none;margin:0;padding:4px 10px 8px}
-.ticket9 li{display:flex;gap:6px;padding:6px 0;border-bottom:1px solid #eee9e6;font-size:14px;line-height:1.3;overflow-wrap:anywhere}
+.ticket9{--edge8:#5f93d3;--bg8:#dceafb;--ink8:#2b5b94;min-width:0;display:flex;flex-direction:column;overflow:hidden;border-radius:17px;background:linear-gradient(160deg,var(--bg8),#fff 46%);border:1px solid color-mix(in srgb,var(--edge8) 45%,white);box-shadow:0 4px 12px #49332010;animation:appear .25s ease-out}
+.ticket9.late9{--edge8:#d9778a;--bg8:#fbe0e5;--ink8:#9c3a50}
+.ticket9.sReady{--edge8:#3f9c79;--bg8:#d8f1e5;--ink8:#1d6b4f}
+.ticket9:is(.sServed,.sCancelled,.sReturned){--edge8:#8d9aa3;--bg8:#e8eef1;--ink8:#4f606b}
+.staff7 .crew .ticket9>header{position:relative;top:auto;display:flex;justify-content:space-between;align-items:center;gap:6px;margin:0;min-height:0;padding:10px 11px 9px;background:none;color:#322117;overflow:hidden}
+.staff7 .crew .ticket9.sPreparing>header:after{content:'';position:absolute;left:0;bottom:0;height:3px;width:35%;border-radius:3px;background:var(--edge8);animation:sweep7 2.7s ease-in-out infinite}
+.ticket9>header b{font-size:16px;white-space:nowrap}
+.ticket9 .timer9{font-size:15px;font-variant-numeric:tabular-nums;color:var(--ink8);background:#fff;border-radius:20px;padding:2px 9px}
+.ticket9 .meta9{padding:0 11px;font-size:11px;color:#75675f}
+.ticket9 ul{list-style:none;margin:0;padding:3px 11px 8px}
+.ticket9 li{display:flex;gap:6px;padding:6px 0;border-bottom:1px solid #efe8e2;font-size:14px;line-height:1.3;overflow-wrap:anywhere}
 .ticket9 li:last-child{border-bottom:0}.ticket9 li>b{font-size:16px;min-width:22px}.ticket9 li>span{min-width:0}
 .notes9{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 0;font-style:normal}
-.notes9 b{font-size:12px;line-height:1.3;padding:3px 7px;border-radius:6px;background:#26314a;color:#fff}
-.notes9 b.omit9{background:#c4213f}
-.ticket9 .whole9{margin:6px 8px 0;padding:6px 8px;border-radius:10px;background:#eef1f8}
-.whole9 span{flex-basis:100%;font-size:11px;font-weight:700;color:#3d4a6b;text-transform:uppercase;letter-spacing:.4px}
-.ticket9 .returned9{margin:0 10px 6px;font-size:12px;color:#a5132f}
-.staff7 .ticket9 .go9{margin:auto 8px 8px;min-height:46px;border:0;border-radius:11px;background:var(--green);color:#fff;font-size:15px;font-weight:700}
-.ticket9.late9{border-color:#e6a0ae}.staff7 .crew .ticket9.late9>header{background:#c4213f}
-.ticket9.sReady{border-color:#9fd5bf}.staff7 .crew .ticket9.sReady>header{background:#0f8a5f}
-.ticket9:is(.sServed,.sCancelled,.sReturned)>header,.staff7 .crew .ticket9:is(.sServed,.sCancelled,.sReturned)>header{background:#5b6a75}
+.notes9 b{font-size:12px;line-height:1.3;padding:3px 8px;border-radius:20px;background:#e3eafa;color:#2f4478}
+.notes9 b.omit9{background:#fbe0e5;color:#9c3a50}
+.ticket9 .whole9{margin:6px 8px 0;padding:7px 8px;border-radius:11px;background:#fff;border:1px dashed #cdd6ee}
+.whole9 span{flex-basis:100%;font-size:11px;font-weight:700;color:#58648a}
+.ticket9 .returned9{margin:0 11px 6px;font-size:12px;color:#9c3a50}
+.staff7 .ticket9 .go9{margin:auto 8px 8px;min-height:45px;border:0;border-radius:12px;background:var(--green);color:#fff;font-size:15px;font-weight:700;box-shadow:inset 0 1px 0 #ffffff45,0 3px 7px #12573222}
 
 /* kitchen instruction panel in cart, editor and KOT */
 .staff7 .instructions8{border-color:#c9d1e6;background:#f6f8fd;box-shadow:none;color:#1f2840}
-.instructions8 .noteTitle8{background:#26314a;color:#fff}
+.instructions8 .noteTitle8{background:linear-gradient(110deg,#e3eafa,#eee8f8);color:#2f4478}
 .instructions8>div+div{border-top-color:#c9d1e6}
 .instructions8 div>span{color:#3d4a6b}
 .instructions8 p b{background:#dfe6fb;color:#1c2f78}
@@ -607,29 +606,30 @@ main[data-page=Billing] .productArea .grid{grid-template-columns:repeat(auto-fil
 /* slide to approve */
 .slide9{position:relative;height:60px;margin:14px 0 4px;padding:4px;border-radius:32px;background:#fdeaee;border:1px solid #efbcc6;touch-action:none;user-select:none}
 .slide9 span{position:absolute;inset:0;display:grid;place-items:center;padding-left:44px;font-weight:700;color:#a5132f;pointer-events:none}
-.staff7 .slide9 button{position:relative;width:52px;height:50px;min-height:50px;border-radius:28px;border:0;background:#c4213f;color:#fff;font-size:22px;touch-action:none;cursor:grab;transition:none;padding:0}
-.ncAlert9{padding:9px 12px;margin-bottom:6px;border-radius:12px;background:#fdeaee;border-left:4px solid #c4213f}
+.staff7 .slide9 button{position:relative;width:52px;height:50px;min-height:50px;border-radius:28px;border:0;background:linear-gradient(140deg,#d9778a,#b9546a);color:#fff;font-size:22px;touch-action:none;cursor:grab;transition:none;padding:0}
+.ncAlert9{padding:9px 12px;margin-bottom:6px;border-radius:12px;background:#fbe8ec;border-left:4px solid #d9778a}
 .ncAlert9 small{display:block}
 
 /* order history */
 .ordersTop9{margin-bottom:6px}
 .orders9{display:grid;gap:8px;margin-top:10px}
-.order9{display:flex;align-items:center;gap:11px;width:100%;text-align:left;justify-content:flex-start;padding:10px 12px;border-radius:16px;background:#fff;border:1px solid #e8e1dc;box-shadow:0 3px 8px #3a20100c;--pay9:#0f8a5f}
+.order9{animation:appear .25s ease-out;display:flex;align-items:center;gap:11px;width:100%;text-align:left;justify-content:flex-start;padding:10px 12px;border-radius:16px;background:linear-gradient(115deg,#fff 60%,var(--tint9));border:1px solid #e8e1dc;box-shadow:0 3px 8px #3a20100c;--pay9:#1d6b4f;--tint9:#e6f5ee}
 .order9[hidden]{display:none}
-.order9.payUPI{--pay9:#7c43c4}.order9.payCard{--pay9:#3457d5}.order9.payDue{--pay9:#cb2f4e}.order9.payNC{--pay9:#26314a}
+.order9.payUPI{--pay9:#614494;--tint9:#eee8f9}.order9.payCard{--pay9:#2b5b94;--tint9:#e5effb}.order9.payDue{--pay9:#9c3a50;--tint9:#fbe8ec}.order9.payNC{--pay9:#456072;--tint9:#e8eef2}
 .order9 .where9{display:grid;place-items:center;width:44px;height:44px;border-radius:13px;background:#f3efec;font-weight:800;flex:none}
 .order9 .info9{min-width:0;flex:1}.order9 .info9 b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .order9 small{display:block;font-size:12px;font-weight:500;color:#7a6a60}
 .order9 .sum9{display:grid;justify-items:end;gap:3px}.order9 strong{font-size:17px}
-.order9 em{font-style:normal;font-size:11px;font-weight:700;color:#fff;background:var(--pay9);border-radius:20px;padding:2px 9px}
+.order9 em{font-style:normal;font-size:11px;font-weight:700;color:var(--pay9);background:var(--tint9);border-radius:20px;padding:2px 9px}
 
-/* leftover amber status badges and table heads */
-.staff7 .state.stPreparing,.staff7 .state.stTopay,.staff7 .state.stNewitems,.staff7 .state.stReady,.staff7 .state.stServed,.staff7 .state.stSeated{background:var(--bg8);color:var(--edge8)}
-.staff7 .state i{background:var(--edge8,#aea091)}
-.stPreparing{--edge8:#3457d5;--bg8:#e9eefc}.stTopay{--edge8:#cb2f4e;--bg8:#fdeaee}.stNewitems{--edge8:#7c43c4;--bg8:#f2eafc}
-.stReady{--edge8:#0f8a5f;--bg8:#e4f6ee}.stServed,.stSeated{--edge8:#4d6675;--bg8:#eaf0f3}
+/* status badges elsewhere (queue, takeaway page): soft tints, no amber */
+.staff7 .state:is(.stPreparing,.stTopay,.stNewitems,.stReady,.stServed,.stSeated){background:var(--bg8);color:var(--ink8);border-radius:20px}
+.staff7 .state:is(.stPreparing,.stTopay,.stNewitems,.stReady,.stServed,.stSeated) i{background:var(--edge8)}
 .room8 .availableMeter,.staff7 .crew .room8 .availableMeter{background:#ece7e3}
 .staff7 .bill9 th{background:none}
+
+/* seating capacity: off the beige */
+.room8 .capacity8,.staff7 .crew .room8 .capacity8{background:linear-gradient(125deg,#fff,#f4efec);border:1px solid #e8e0da}
 </style><div id=app></div><dialog id=pop aria-label="Café action"></dialog><script>
 const $=id=>document.getElementById(id),app=$('app'),pop=$('pop'),key='cn360b-counter-06',now=()=>Date.now(),day=86400000,dt=t=>new Date(t).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),money=n=>'₹'+n.toLocaleString('en-IN',{maximumFractionDigits:2}),esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;').replaceAll("'",'&#39;'),sum=(a,f)=>a.reduce((n,x)=>n+f(x),0),gross=o=>Math.round(sum(o.items,i=>i.price*i.qty)*100)/100,total=o=>Math.round((gross(o)-(o.discount?.amount||0))*100)/100,mins=o=>Math.round(((o.end||now())-o.start)/60000),btn=(label,code,c='')=>`<button type=button class="${c}" onclick="${code}">${label}</button>`,row=(a,b)=>`<div class="between line"><div>${a}</div><div class=row>${b}</div></div>`,tag=(x,c='')=>`<span class="tag ${c}">${x}</span>`,metric=(a,b)=>`<div class=panel><small>${a}</small><div class=big>${b}</div></div>`,empty=' <p class=muted>No records in this view.</p>';
 const bean=`<svg viewBox="0 0 100 90" fill="currentColor"><g transform="rotate(32 30 36)"><path d="M29 2C-3 1 -3 70 28 70C12 41 43 29 29 2M34 2C51 34 19 41 34 70C66 68 66 4 34 2"/></g><g transform="translate(42 20) rotate(-29 28 34) scale(.91)"><path d="M29 2C-3 1 -3 70 28 70C12 41 43 29 29 2M34 2C51 34 19 41 34 70C66 68 66 4 34 2"/></g></svg>`;
@@ -1825,14 +1825,6 @@ return `<details class=me9><summary aria-label="Account: ${esc(staffName7())}"><
 document.addEventListener('click',e=>{for(let m of document.querySelectorAll('.me9[open]'))if(!m.contains(e.target))m.open=false})
 
 // ---- Tables -------------------------------------------------------------
-function seat8(t){
-let o=d.open[t],h=d.holds[t],s=o?.nc8?'NC pending':o?seatStatus(o):h?'Reserved':'Available'
-let body=o?`<strong>${money(total(o))}</strong><small>${esc(plainGuest8(o))} · ${qty7(o)} item${qty7(o)===1?'':'s'}</small>`
-:h?`<strong>${slotLabel8(h)}</strong><small>${esc(h.name)} · ${h.size} guests</small>`
-:`<span class=add9>${icon('Plus',22)}</span><small>Tap to seat</small>`
-return `<div class="tile9 ${tone9(s)}" data-place="${t}"><button onclick="seat(${t})"><span class=top9><b>Table ${t}</b>${o?`<em data-clock=${t}>${mins(o)} min</em>`:''}</span>
-<span class=body9>${body}</span><span class=bar9>${s}</span></button>${h&&o?bookFlag8(t):''}</div>`
-}
 function takeCard9(){
 let p=d.open[0],s=p?(p.nc8?'NC pending':seatStatus(p)):'Available'
 return `<button class="take9 ${tone9(s)}" onclick="seat(0)"><span class=takeIcon9>${icon('Takeaway',24)}</span>
@@ -1909,7 +1901,7 @@ let s=k.status==='Queued'?'Preparing':k.status,active=s==='Preparing',ready=s===
 let age=now()-k.time,done=k.readyAt?k.readyAt-k.time:null
 let clock=active?`<strong class=timer9 data-since="${k.time}">${span9(age)}</strong>`:`<strong class=timer9>${done===null?'—':span9(done)}</strong>`
 return `<article class="ticket9 s${s} ${active&&age>=15*60000?'late9':''}"><header><b>${hi(place(k.table),k.table?'टेबल '+k.table:'पार्सल')}</b>${clock}</header>
-<small class=meta9>#${k.number} · ${clock8(k.time)} · ${hi(s,s==='Preparing'?'बन रहा है':s==='Ready'?'तैयार':translate(s))}</small>
+<small class=meta9>${clock8(k.time)} · ${esc(k.guest||'—')}</small>
 ${k.note?.trim()?`<p class="notes9 whole9"><span>${hi('Whole order','पूरा ऑर्डर')}</span>${chips9(k.note)}</p>`:''}
 <ul>${k.items.filter(x=>x.qty).map(x=>`<li><b>${x.qty}×</b><span>${diet8(x)} ${translate(x.name)}${x.note?.trim()?`<em class=notes9>${chips9(x.note)}</em>`:''}</span></li>`).join('')}</ul>
 ${(k.returns||[]).map(r=>`<p class=returned9>${hi('Returned','वापस')} · ${r.qty}× ${translate(r.name)} · ${translate(r.reason)}</p>`).join('')}
@@ -1925,7 +1917,7 @@ function checkGuest7(action){
 let o=current(),k=action==='kot',c=customer(o.customer)
 if(!o.items.length||k&&!pending7(o))return
 let from=action==='edit'?'checkout7()':'pop.close()'
-sheet7(`<h2>${k?'Send to kitchen':'Customer'}</h2><p class=sub9>${place(table)} · ${k?pending7(o)+' new item'+(pending7(o)===1?'':'s'):qty7(o)+' item'+(qty7(o)===1?'':'s')+' · '+fmt(total(o))} · Server ${esc(o.openedBy.split(' · ')[0])}</p>
+sheet7(`<h2>${k?'Send to kitchen':'Customer'}</h2><p class=sub9>${place(table)} · ${k?pending7(o)+' new item'+(pending7(o)===1?'':'s'):qty7(o)+' item'+(qty7(o)===1?'':'s')+' · '+fmt(total(o))}</p>
 <form id=guest7><input type=hidden name=cid value="${o.customer||''}">
 ${phoneField7(o.phone||c?.phone)}
 <label>Customer name · optional<input name=gname autocomplete=off maxlength=64 placeholder="Type to find a customer" value="${esc(c?.name||o.guest||'')}"></label>

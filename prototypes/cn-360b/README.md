@@ -9,10 +9,11 @@ Open [index.html](index.html) in a modern browser. It is a single self-contained
 
 ## Phone view in this version
 
-- Takeaway sits above the table cards, and each card carries its status colour. Amber is gone from statuses and kitchen notes.
+- Takeaway sits above the table cards. Cards use soft status tints with no amber, and keep their animations.
 - Header: Back on the left; Home and an expandable account menu (switch staff, lock) on the right. Sheets have their own Back button.
 - Choosing who serves is one tap on a staff card.
-- Kitchen tickets sit in a grid with a live preparing timer, which turns red after 15 minutes.
+- Kitchen tickets sit in a grid with a live preparing timer, which turns rose after 15 minutes.
+- The reservation alert is a small notice above the bottom bar.
 - Bill lines show serial number, item, quantity and price. Hold-to-pay is one second.
 - **Policy change:** staff approve a no-charge (NC) bill by sliding, with no owner PIN. The owner sees a notice afterwards.
 
