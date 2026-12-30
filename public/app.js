@@ -321,7 +321,7 @@ async function overviewPage() {
     const also = findings.filter(f => f.tone !== 'good' && ['floor', 'delivery', 'bookings', 'guests', 'system', 'vendors'].includes(f.area));
     const slides = [
       { tab: 'Week', title: 'Seven days of sales', note: 'Bill totals · today is in progress', kind: 'bars', empty: 'No bills in the last seven days.',
-        foot: ['Previous six days averaged ', h('b', {}, rs(average)), ' per day.'],
+        foot: average ? ['Previous six days averaged ', h('b', {}, rs(average)), ' per day.'] : ['No sales in the previous six days.'],
         data: o.week.map((d, i) => ({ label: i === 6 ? 'Today' : date(d.date, { weekday: 'short' }), value: d.total, text: rs(d.total), mark: i === 6 })) },
       { tab: 'Payments', title: 'How people paid today', note: `${rs(cash + upi + card)} received`, kind: 'ring', empty: 'No payments yet today.',
         data: [['Cash', cash], ['UPI', upi], ['Card', card]].map(([label, value]) => ({ label, value, text: rs(value) })) },
@@ -716,7 +716,7 @@ async function kitchen() {
       stats && h('div', { class: 'daily compact' },
         tile(0, 'Kitchen', 'Waiting now', String(waiting.length), `${count(waiting.flat().filter(l => l.kitchen !== 'ready').length, 'line')} to make`),
         tile(longest >= 15 ? 'Alert' : 1, 'Time', 'Longest wait', ago(longest), 'Late after 15 minutes'),
-        tile(2, 'Orders', 'Made today', String(stats.kitchen.dishes), `dishes on ${count(stats.kitchen.tickets, 'ticket')}`)),
+        tile(2, 'Orders', 'Sent today', String(stats.kitchen.dishes), `dishes on ${count(stats.kitchen.tickets, 'ticket')}`)),
       h('div', { class: 'tickets' }, tickets.map(ticket)),
       !tickets.length && h('p', {}, history ? 'Nothing served yet today.' : 'No tickets waiting.'),
       stats && rotator('kitchen', [
@@ -805,7 +805,7 @@ async function bills(date = day(), only = 'all') {
     me.role === 'owner' && h('div', { class: 'daily compact' },
       tile(0, 'Sales', 'Billed', rs(total), count(paying, 'paid bill')),
       tile(1, 'Orders', 'Average bill', rs(paying ? Math.round(total / paying) : 0), 'No-charge left out'),
-      tile(2, 'Customer Dues', 'On account', rs(amounts.find(x => x.label === 'Due')?.value || 0), 'Still to be collected from this day’s bills')),
+      tile(2, 'Customer Dues', 'On account', rs(amounts.find(x => x.label === 'Due')?.value || 0), 'Put on credit that day. Dues has what is still owed')),
     me.role === 'owner' && kept.length > 0 && rotator('orders', [
       { tab: 'Paid by', title: 'How it was paid', note: `${count(kept.length, 'bill')}`, kind: 'ranks', data: amounts },
       { tab: 'By hour', title: 'Bills by hour', note: 'When the day was busy', kind: 'bars', data: hourly },
@@ -1043,7 +1043,7 @@ async function stockPage(tab = 'shelf') {
     h('span', { class: 'head' }, h('b', {}, i.name), h('em', {}, chip(i))),
     h('strong', {}, i.stock < 0 ? 'Recount' : qtyText(i.stock, i.unit)),
     level(i),
-    h('small', {}, [i.low_at > 0 && `Alert at or below ${qtyText(i.low_at, i.unit)}`, i.days_left == null ? 'No recent use' : `about ${count(i.days_left, 'day')} left`].filter(Boolean).join(' · ')),
+    h('small', {}, [i.low_at > 0 && (i.stock < i.low_at ? `${qtyText(Math.round((i.low_at - i.stock) * 1000) / 1000, i.unit)} under the ${qtyText(i.low_at, i.unit)} minimum` : `Alert at or below ${qtyText(i.low_at, i.unit)}`), i.days_left == null ? 'No recent use' : `about ${count(i.days_left, 'day')} left`].filter(Boolean).join(' · ')),
     tab === 'count'
       ? h('input', { type: 'number', step: 'any', min: 0, inputmode: 'decimal', 'data-count-of': i.id, 'aria-label': `Counted ${i.name} in ${i.unit}`, placeholder: `count (${i.unit})`, onkeydown: nextBox, onchange: e => {
           e.target.dataset.request = newId();

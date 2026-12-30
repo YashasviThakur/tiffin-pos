@@ -76,7 +76,7 @@ export function advancedView(a, icon, ask) {
       h('section', {},
         chartCard('Collections', a.span === 1 ? 'Hourly · ₹' : 'Daily · ₹', line(points), points, 'Nothing collected in this period.'),
         h('div', { class: 'pair' },
-          chartCard('Payment mix', count(a.mix.reduce((s, m) => s + m.count, 0), 'payment'), CHARTS.ring(mix), mix, 'No payments yet.'),
+          chartCard('Payment mix', count(a.mix.reduce((s, m) => s + m.count, 0), 'payment'), CHARTS.ring(mix, rs(a.collections.amount)), mix, 'No payments yet.'),
           chartCard('Orders by time', 'Four-hour intervals', CHARTS.bars(hours), hours, 'No bills yet.')),
         chartCard('Top sellers', 'Units', CHARTS.ranks(top), top, 'Nothing sold yet.')),
       debrief([], ask.claude, { mark: icon('Spark'), body })),

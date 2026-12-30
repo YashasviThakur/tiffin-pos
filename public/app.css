@@ -323,6 +323,7 @@ dialog[open]::backdrop { background: #23160f99; }
 .ring { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 24px; }
 .ring svg { width: 180px; height: 180px; rotate: -90deg; }
 .ring circle { fill: none; stroke-width: 17; }
+.ring text { font-size: 13px; font-weight: 800; fill: var(--ink); }
 .ring ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .ring li { display: grid; grid-template-columns: 12px 60px auto 3em; gap: 8px; align-items: center; }
 .ring li small { color: var(--muted); text-align: right; }

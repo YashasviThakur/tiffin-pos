@@ -60,7 +60,7 @@ const ranks = data => {
     h('div', { class: !d.value ? 'none' : d.value === max ? 'mark' : '' }, h('span', {}, d.label), h('i', { style: `width:${d.value ? Math.max(2, Math.round((d.value / max) * 100)) : 0}%` }), h('b', {}, d.text))));
 };
 
-const ring = data => {
+const ring = (data, centre) => {
   const total = data.reduce((s, d) => s + d.value, 0);
   let from = 0;
   const arcs = data.map((d, i) => {
@@ -71,7 +71,8 @@ const ring = data => {
     return arc;
   });
   return h('div', { class: 'ring', 'aria-hidden': 'true' },
-    svg('svg', { viewBox: '0 0 120 120' }, arcs),
+    // the drawing is turned a quarter so arcs start at the top; the figure in the middle is turned back
+    svg('svg', { viewBox: '0 0 120 120' }, arcs, centre ? svg('text', { x: 60, y: 64, 'text-anchor': 'middle', transform: 'rotate(90 60 60)' }, centre) : null),
     h('ul', {}, data.map((d, i) => h('li', { class: d.value ? '' : 'none' }, h('i', { style: `background:${SERIES[i % 3]}` }), h('span', {}, d.label), h('b', {}, d.text), h('small', {}, total ? `${Math.round((d.value / total) * 100)}%` : '')))));
 };
 
