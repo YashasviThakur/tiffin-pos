@@ -7,7 +7,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "start": "node server.js",
+    "start": "node --env-file-if-exists=.env server.js",
+    "staff": "node prototypes/cn-360b/serve.js",
+    "preview:kaffa": "node kaffa/preview.js && node server.js data/kaffa-preview/service.db",
     "demo": "node seed.js && node server.js data/demo/demo.db",
     "test": "node --test"
   },

@@ -2,6 +2,7 @@
 import { $, h, api as send, screenReads, rs, paise, qr, toast, run, ask, chooseItem, printNode, receipt, newId, freshness, paid } from './common.js';
 import { debrief, rotator } from './widgets.js';
 import { advancedView } from './advanced.js';
+import { staffFloor, staffKitchen, staffNav, staffSale, assign, recipes, tableName, chips as instructionChips } from './staff.js';
 import { serial } from './csv.js';
 
 let me, poll;
@@ -54,24 +55,33 @@ const whatsapp = (phone, message) => `https://wa.me/${phone.replace(/\D/g, '').r
 
 /* ---------- sign in ---------- */
 async function signIn() {
+  delete document.body.dataset.staffView;
+  delete document.body.dataset.staffPage;
   clearInterval(poll);
   freshness(true);
   const boot = await send('/api/boot'); // sign-in is not a screen that can be left
   const fields = boot.setup
-    ? [['restaurant', 'Restaurant name'], ['name', 'Your name'], ['pin', 'Choose a PIN (4 to 8 digits)', 'password']]
+    ? [['restaurant', 'Restaurant name'], ['name', 'Your name'], ['pin', 'Choose a four-digit PIN', 'password']]
     : [['pin', 'PIN', 'password']];
   const inputs = fields.map(([name, label, type]) => h('label', {}, label, h('input', { name, type: type || 'text', required: true,
-    inputmode: type ? 'numeric' : null, maxlength: type ? 8 : null, value: name === 'restaurant' && boot.name !== 'Tiffin' ? boot.name : '' })));
+    inputmode: type ? 'numeric' : null, minlength: type ? 4 : null, maxlength: type ? 4 : null, pattern: type ? '[0-9]{4}' : null, autocomplete: type ? 'current-password' : null, value: name === 'restaurant' && boot.name !== 'Tiffin' ? boot.name : '' })));
   const pin = inputs.at(-1).querySelector('input');
-  document.body.classList.remove('crew');
+  document.body.classList.remove('crew', 'staff-phone', 'staff-desktop');
   pin.placeholder = '○○○○';
+  const progress = h('p', { class: 'pinProgress', 'aria-live': 'polite' }, 'Enter your four-digit PIN');
+  const updatePin = value => {
+    pin.value = value.replace(/\D/g, '').slice(0, 4);
+    progress.textContent = pin.value.length ? `${pin.value.length} of 4 digits entered` : 'Enter your four-digit PIN';
+  };
+  pin.addEventListener('input', () => updatePin(pin.value));
   // one button per person; the chosen id travels in the hidden field
   const who = h('input', { type: 'hidden', name: 'user_id', value: boot.users[0]?.id ?? '' });
   const people = boot.users.map((u, i) => h('button', { type: 'button', 'aria-pressed': String(!i), onclick: e => {
-    who.value = u.id; pin.value = '';
+    who.value = u.id; updatePin('');
     for (const b of people) b.setAttribute('aria-pressed', String(b === e.currentTarget));
-  } }, u.name));
-  const key = (text, label, press) => h('button', { type: 'button', 'aria-label': label, onclick: () => { pin.value = press(pin.value).slice(0, 8); } }, text);
+  } }, h('strong', {}, u.role === 'owner' || u.name === 'Owner' ? 'Owner' : 'Staff'),
+    h('small', {}, u.role === 'owner' || u.name === 'Owner' ? 'Daily overview' : 'Tables & service')));
+  const key = (text, label, press) => h('button', { type: 'button', 'aria-label': label, onclick: () => updatePin(press(pin.value)) }, text);
   const keypad = h('div', { class: 'keypad' }, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => key(n, `${n}`, v => v + n)),
     key('Clear', 'Clear', () => ''), key(0, '0', v => `${v}0`), key('⌫', 'Delete last digit', v => v.slice(0, -1)));
   document.body.replaceChildren(h('main', { class: 'login' },
@@ -87,15 +97,15 @@ async function signIn() {
     }) },
       h('span', { class: 'kicker' }, boot.setup ? 'First run' : 'Café workspace'),
       h('h1', {}, boot.setup ? 'Set up your restaurant' : 'Welcome back'),
-      !boot.setup && [h('p', { class: 'muted' }, 'Choose who you are and enter your PIN.'), who, h('div', { class: 'people' }, people)],
-      inputs, !boot.setup && keypad,
+      !boot.setup && [h('p', { class: 'muted' }, 'Choose your workspace and enter your PIN.'), who, h('div', { class: 'people' }, people)],
+      inputs, !boot.setup && progress, !boot.setup && keypad,
       h('button', { class: 'primary' }, boot.setup ? 'Create owner account' : 'Sign in'))));
 }
 
 /* ---------- kitchen slips ---------- */
 // printed from the counter; a waiter's phone has no printer, so its orders show on the kitchen screen
 function slip(title, order, lines) {
-  if (!lines.length || me.role === 'captain') return;
+  if (!lines.length || (me.role === 'staff' && document.body.dataset.staffView === 'phone')) return;
   printNode(h('div', { class: 'receipt' }, h('h3', {}, title),
     h('p', {}, order.table_name ? `Table ${order.table_name}` : `${order.type} · token ${order.token}`),
     order.note && h('p', {}, h('b', {}, order.note)),
@@ -106,8 +116,8 @@ const printKot = (order, kot) => kot?.kot && slip(`KOT ${kot.kot}`, order, kot.l
 /* ---------- table board ---------- */
 let pick = null; // the table or order that Sell should open on
 const openSell = choice => { pick = choice; location.hash = '#sell'; };
-const STATUS = { waiting: 'Needs approval', ready: 'Ready', new: 'Not sent', preparing: 'Preparing', served: 'To pay', seated: 'Seated' };
-const place = c => (c.table_name ? `Table ${c.table_name}` : `${c.type === 'delivery' ? 'Delivery' : 'Token'} ${c.token}`);
+const STATUS = { waiting: 'Needs approval', ready: 'Ready', new: 'New items', preparing: 'Preparing', served: 'To pay', seated: 'Seated' };
+const place = c => me.role === 'staff' ? (c.table_name ? tableName(c.table_name) : (c.type==='delivery'?'Delivery':'Takeaway')+' #'+c.token) : (c.table_name ? `Table ${c.table_name}` : `${c.type === 'delivery' ? 'Delivery' : 'Token'} ${c.token}`);
 // a screen that redraws itself must not throw the keyboard user back to the top
 
 function shiftBar(shift, after) {
@@ -156,7 +166,7 @@ const jobCard = (c, draw, ...more) => {
   return h('div', { class: 'job', 'data-status': c.status },
     h('div', { class: 'top' }, h('b', {}, place(c), c.customer && ` · ${c.customer}`), h('span', { class: 'state' }, h('i'), STATUS[c.status]), h('small', {}, ago(c.minutes))),
     h('ul', { class: 'dishes' }, c.dishes.map(d => { const [qty, ...name] = d.split(' × '); return h('li', {}, h('b', {}, `${qty}×`), h('span', {}, name.join(' × '))); })),
-    c.note && h('p', { class: 'hint' }, c.note),
+    c.note && (me.role==='staff' ? instructionChips(c.note) : h('p', { class: 'hint' }, c.note)),
     h('div', { class: 'row end' },
       h('button', { id: `open-${c.order_id}`, class: 'soft', onclick: () => openSell(c) }, c.status === 'waiting' ? 'Review' : 'Open order'),
       more,
@@ -192,7 +202,11 @@ async function floorPage() {
     const occupied = tables.filter(t => t.order).length;
     const jobs = queue.filter(c => filter === 'all' || c.status === filter);
     const ready = queue.filter(c => c.status === 'ready').length;
+    updateKitchenBadge(ready);
+    if (me.role==='staff') return show(staffFloor({tables,queue,bookings:data[4],calls,shift,operator:me.name,api,draw,
+      tab,setTab:k=>{tab=k;paint();},filter,setFilter:k=>{filter=k;paint();},openSell,icon,jobCard,status:STATUS,shiftBar,drafts}));
     show(h('h1', {}, 'Table service'),
+      h('p', { class: 'serviceIntro' }, ready ? `${count(ready, 'order')} ready to serve. Open a table to continue its order.` : 'Your floor at a glance. Open a table to start or continue an order.'),
       calls.length > 0 && h('div', { class: 'row' }, calls.map(c => h('button', { id: `call-${c.id}`, class: 'on', onclick: run(async () => { await api(`/api/calls/${c.id}/done`, {}); await draw(); }) }, `Table ${c.table_name}: ${c.reason} ✓`))),
       h('div', { class: 'boardTabs' }, [['tables', 'Tables'], ['queue', `Queue · ${ready} ready`]].map(([k, label]) =>
         h('button', { id: `tab-${k}`, class: tab === k ? 'on' : '', 'aria-pressed': String(tab === k), onclick: () => { tab = k; paint(); } }, label))),
@@ -212,7 +226,7 @@ async function floorPage() {
           !tables.length && h('p', { class: 'muted' }, 'No tables yet. Add them under Manage.'),
           stats && tableCharts(tables, stats.tables),
           shift && shiftBar(shift, draw),
-          me.role === 'cashier' && h('div', { class: 'row' }, h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, 'Add expense'),
+          me.role === 'owner' && h('div', { class: 'row' }, h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, 'Add expense'),
             h('a', { id: 'to-dues', class: 'soft', href: '#dues' }, 'Customer dues'), h('a', { id: 'to-bills', class: 'soft', href: '#bills' }, 'Recent orders'))),
         h('aside', { class: 'card', 'aria-label': 'Service queue' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Service queue'), h('span', { class: 'badge' }, `${ready} ready`)),
           h('div', { class: 'row' }, ['all', 'waiting', 'ready', 'new', 'preparing'].map(k => h('button', { id: `filter-${k}`, class: filter === k ? 'on' : '', 'aria-pressed': String(filter === k), onclick: () => { filter = k; paint(); } },
@@ -221,7 +235,7 @@ async function floorPage() {
           !jobs.length && h('p', { class: 'muted' }, 'Nothing here.'))));
   };
   const draw = async () => {
-    data = await Promise.all([api('/api/floor'), api('/api/calls'), me.role === 'captain' ? null : api('/api/shift'), me.role === 'owner' ? api('/api/insights') : null]);
+    data = await Promise.all([api('/api/floor'), api('/api/calls'), api('/api/shift'), me.role === 'owner' ? api('/api/insights') : null, me.role === 'staff' ? api('/api/reservations') : null]);
     const next = JSON.stringify(data);
     if (next !== seen) { seen = next; turned = turnedOnFloor(data[0].tables); paint(); }
   };
@@ -335,9 +349,17 @@ async function overviewPage() {
           h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, icon('Expenses'), 'Add expense'),
           h('button', { id: 'sell-new', class: 'primary', onclick: () => openSell({ type: 'dine' }) }, icon('Plus'), 'New order'))),
       h('div', { class: 'daily' },
-        metric(0, 'Sales', 'Billed sales', rs(o.sales), (o.bills ? `${o.bills} paid ${o.bills === 1 ? 'bill' : 'bills'} · ${rs(o.average)} average` : 'No paid bills yet') + (o.free.bills ? ` · ${o.free.bills} no-charge` : ''), '#bills'),
+        metric(0, 'Sales', 'Billed sales', rs(o.sales), (o.bills ? `${o.bills} ${o.bills === 1 ? 'bill' : 'bills'} · ${rs(o.average)} average` : 'No bills yet') + (o.free.bills ? ` · ${o.free.bills} no-charge` : ''), '#bills'),
         metric(1, 'Orders', 'Payments received', rs(cash + upi + card), `Cash ${rs(cash)} · UPI ${rs(upi)} · Card ${rs(card)}`, '#reports'),
         metric(2, 'Expenses', 'Expenses paid', rs(o.spent), 'Paid from the drawer', '#expenses')),
+      h('div', { class: 'ownerActions', 'aria-label': 'Needs attention now' },
+        h('span', { class: 'kicker' }, 'Needs attention'),
+        h('a', { href: '#floor', class: o.floor.ready ? 'urgentAction readyAction' : '' }, icon('Kitchen'), h('b', {}, `${o.floor.ready} ready to serve`), icon('Arrow')),
+        h('a', { href: '#dues', class: o.dues.amount ? 'urgentAction' : '' }, icon('Customer Dues'), h('b', {}, `${rs(o.dues.amount)} customer dues`), icon('Arrow')),
+        h('a', { href: '#stock', class: o.low.length ? 'urgentAction' : '' }, icon('Inventory'), h('b', {}, `${o.low.length} low-stock ${o.low.length === 1 ? 'item' : 'items'}`), icon('Arrow'))),
+      h('div', { class: 'quickActions', role: 'group', 'aria-label': 'Quick actions' },
+        h('span', { class: 'kicker' }, 'Quick actions'),
+        [['#bills', 'Orders', 'Recent orders'], ['#dues', 'Customer Dues', 'Collect dues'], ['#stock', 'Inventory', 'Review pantry'], ['#reports', 'Reports', 'View reports']].map(([href, ico, label]) => h('a', { href }, icon(ico), label))),
       h('div', { class: 'managerGrid' },
         h('section', {},
           rotator('today', slides, h('a', { id: 'to-week', class: 'soft', href: '#reports' }, 'Reports', icon('Arrow'))),
@@ -366,9 +388,11 @@ async function overviewPage() {
 /* ---------- sell ---------- */
 const drafts = new Map(); // what was typed for a table or order and not yet sent
 async function sell() {
-  const floor = me.role !== 'captain';
+  const floor = true; // both workspaces can complete service and billing
   let menu = await api('/api/menu'), tables = [], orders = [], calls = [];
   let section = '', cat = 0, search = '', type = pick?.type || 'dine', tableId = pick?.table_id || null, orderId = pick?.order_id || null, cart = [], guests = '', byPhone = false;
+  const staff=me.role==='staff', initial=pick;
+  const filters={search:'',section:'All',cat:0};
   pick = null;
   const guest = { name: '', phone: '', address: '' };
 
@@ -377,7 +401,7 @@ async function sell() {
   let { rev } = await api('/api/menu/rev');
 
   // whatever was typed about one customer must not carry over to another table or order
-  const forget = () => { guests = ''; byPhone = false; Object.assign(guest, { name: '', phone: '', address: '' }); };
+  const forget = () => { guests = ''; byPhone = false; Object.assign(guest, { name: '', phone: '', address: '', note: undefined, server: undefined }); };
 
   const draftKey = () => (type === 'dine' ? `dine:${tableId}` : `${type}:${orderId || 'new'}`);
   const stash = () => { if (cart.length) drafts.set(draftKey(), { cart, guests, byPhone, guest: { ...guest } }); else drafts.delete(draftKey()); };
@@ -396,6 +420,18 @@ async function sell() {
     draw();
   };
   restore();
+  if(staff && initial?.server) {
+    guest.server=initial.server;
+    const booking=initial.reservation;
+    if(booking) {guest.name=booking.name;guest.phone=booking.phone;guests=booking.party;}
+  }
+  const exit=()=>{ location.hash=type==='takeaway'?'takeaway':'floor'; };
+  const transfer=async target=>{
+    const o=current();
+    if(o) await api('/api/orders/'+o.id+'/transfer',{from:tableId,table_id:target});
+    drafts.delete(draftKey());tableId=target;stash();await reload();
+    toast('Moved to '+tableName(tables.find(t=>t.id===target).name));
+  };
 
   let saving = null, sent = {};
   const send = async () => {
@@ -425,6 +461,7 @@ async function sell() {
     toast(kot.kot ? `Sent to kitchen, KOT ${kot.kot}` : 'Nothing new to send');
     printKot(order, kot);
     await reload();
+    if(staff && kot.kot) exit();
   });
 
   const pay = run(async () => {
@@ -432,6 +469,7 @@ async function sell() {
     if (!order) return toast('Add items first', true);
     await reload();
     const done = await payDialog(order.id);
+    if (done && staff) return exit();
     if (done) switchTo(() => { orderId = null; tableId = null; });
     await reload();
   });
@@ -469,6 +507,31 @@ async function sell() {
     }) : null });
 
     const count = lines.reduce((s, l) => s + (l.kot === 0 ? 0 : l.qty), 0);
+    if(staff && (tableId || type!=='dine')) {
+      const undoSaved=async l=>{
+            const why = l.kot != null ? await reason(`Cancel ${l.name}`) : '';
+            if (why === undefined) return;
+            await api(`/api/orders/${order.id}/lines/${l.id}/cancel`, { reason: why });
+            if (l.kot) slip('CANCEL', order, [l]);
+            await reload();
+      };
+      const voidOrder=async()=>{
+            const why = await reason('Void this whole order');
+            if (!why) return;
+            await api(`/api/orders/${order.id}/void`, { reason: why }); slip('CANCEL', order, order.lines.filter(l => l.kot)); cart = []; drafts.delete(draftKey());exit();
+      };
+      const addCharge=run(async()=>{
+            const target = await save();
+            const v = await ask('Add a charge', [{ name: 'label', label: 'Charge for', value: type === 'delivery' ? 'Delivery charge' : 'Packing charge', required: true },
+              { name: 'amount', label: 'Amount before tax ₹', type: 'number', required: true }, { name: 'tax_rate', label: 'GST %', type: 'number', value: 5, required: true }], 'Add');
+            if (v) await api(`/api/orders/${target.id}/charge`, { label: v.label, amount: paise(v.amount), tax_rate: Number(v.tax_rate) });
+            await reload();
+      });
+      return staffSale({menu,cart,order,tableId,type,tables,titleText:title,lines,guest,server:order?.server||guest.server||me.name,
+        operator:me.name,api,draw,stash,filter:filters,art,categoryOf,drinks:DRINKS,kitchen,pay,transfer,undoSaved,addCharge,voidOrder,
+        print:l=>slip('KOT '+l.kot+' (copy)',order,order.lines.filter(x=>x.kot===l.kot)),show,extra:[called,pending],exit,
+        hasDraft:id=>drafts.has('dine:'+id)});
+    }
     const ticket = h('aside', { class: 'card ticket' },
       h('div', { class: 'pick' },
         h('div', { class: 'row' }, ['dine', 'takeaway', 'delivery'].map(t => h('button', { class: type === t ? 'on' : '', onclick: () => switchTo(() => { type = t; tableId = orderId = null; }) }, { dine: 'Dine in', takeaway: 'Takeaway', delivery: 'Delivery' }[t]))),
@@ -651,6 +714,7 @@ async function takeawayPage() {
   let seen = '';
   const draw = async () => {
     const { queue } = await api('/api/floor');
+    updateKitchenBadge(queue.filter(c => c.status === 'ready').length);
     const list = queue.filter(c => c.type === 'takeaway');
     const next = JSON.stringify(list);
     if (next === seen) return;
@@ -661,6 +725,11 @@ async function takeawayPage() {
       for (const l of lines) await api(`/api/lines/${l.id}/status`, { status: 'ready' });
       await draw();
     }) }, 'Mark ready');
+    if(me.role==='staff') return show(h('h1',{},'Takeaway'),h('section',{class:'card pickup'},
+      h('h2',{},'Pickup counter'),h('p',{class:'muted'},'Orders packed to go, without a dining table.'),
+      h('button',{class:'primary',onclick:()=>assign('Takeaway',me.name,server=>openSell({type:'takeaway',server}))},'New takeaway'),
+      h('div',{class:'counter'},list.map(c=>h('div',{},h('div',{class:'splitLine'},h('b',{},c.customer || 'Token '+c.token,' · ',rs(c.total)),h('span',{class:'state','data-status':c.status},STATUS[c.status])),jobCard(c,draw,readyUp(c))))),
+      !list.length && h('p',{class:'muted'},'No pickups waiting.')));
     show(h('h1', {}, 'Takeaway'),
       h('div', { class: 'boardLead' }, h('div', { class: 'grow' }, h('h2', {}, 'Pickup counter'), h('small', {}, `${count(list.length, 'order')} open · ${rs(list.reduce((s, c) => s + c.total, 0))}`)),
         h('button', { id: 'takeaway', class: 'primary', onclick: () => openSell({ type: 'takeaway' }) }, icon('Bag'), 'New takeaway')),
@@ -706,10 +775,12 @@ async function kitchen() {
   };
   const paint = () => {
     const [live, served, stats] = data;
+    updateKitchenBadge(new Set(group(live).filter(lines => lines.every(l => l.kitchen === 'ready')).map(lines => lines[0].order_id)).size);
     const tickets = group(history ? served : live);
     if (history) tickets.reverse();
     const waiting = group(live).filter(t => t.some(l => l.kitchen !== 'ready'));
     const longest = Math.max(0, ...waiting.map(t => Math.floor((Date.now() - new Date(t[0].sent_at)) / 60000)));
+    if(me.role==='staff') return show(staffKitchen({live,served,history,view:v=>{history=v;paint();},paint,mark,clock}));
     show(h('h1', {}, 'Kitchen tickets'),
       tabs([['live', `Live · ${group(live).length}`], ['history', `History · ${group(served).length}`]], history ? 'history' : 'live', k => { history = k === 'history'; paint(); }),
       h('p', { class: 'muted' }, history ? 'Served today, newest first.' : 'Tap a dish to move it on: new, preparing, ready, served.'),
@@ -736,7 +807,10 @@ async function kitchen() {
   every(3000, draw);
   const tick = setInterval(() => {
     if (!main.querySelector('.tickets')) return clearInterval(tick); // the screen was left
-    for (const el of document.querySelectorAll('[data-since]')) el.textContent = clock(el.dataset.since);
+    for (const el of main.querySelectorAll('[data-since]')) {
+      el.textContent=clock(el.dataset.since);
+      el.closest('.kitchenCard')?.classList.toggle('overdue',Date.now()-new Date(el.dataset.since)>=900000);
+    }
   }, 1000);
 }
 
@@ -799,6 +873,11 @@ async function bills(date = day(), only = 'all') {
   const amounts = Object.entries(PAY).map(([k, label]) => ({ label, value: kept.flatMap(b => JSON.parse(b.payments)).filter(p => p.mode === k).reduce((s, p) => s + p.amount, 0) })).filter(x => x.value).map(x => ({ ...x, text: rs(x.value) }));
   const hourly = Object.entries(Object.groupBy(kept, b => b.created_at.slice(11, 13))).sort().map(([hour, list]) => ({ label: `${hour}:00`, value: list.length, text: String(list.length) }));
   const kinds = Object.entries(Object.groupBy(kept, b => b.type)).map(([type, list]) => ({ label: { dine: 'Dine in', takeaway: 'Takeaway', delivery: 'Delivery' }[type], value: list.reduce((s, b) => s + b.total, 0), text: `${rs(list.reduce((s, b) => s + b.total, 0))} · ${list.length}` }));
+  if(me.role==='staff') return show(h('h1',{},'Orders'),
+    h('div',{class:'splitLine'},h('h2',{},date===day()?'Today':date),h('b',{},count(kept.length,'bill'),' · ',rs(total))),
+    h('div',{class:'orderSearch'},h('input',{type:'search',placeholder:'Find bill, customer, table or payment','aria-label':'Search orders',oninput:find}),
+      h('input',{type:'date',value:date,'aria-label':'Date',onchange:e=>bills(e.target.value)})),
+    h('div',{class:'orderList'},shown.map(card)), !rows.length && h('p',{class:'muted'},'No bills on this day.'));
   show(h('h1', {}, 'Orders'),
     h('div', { class: 'row' }, h('input', { type: 'date', value: date, 'aria-label': 'Date', onchange: e => bills(e.target.value) }),
       h('input', { class: 'grow', placeholder: 'Find bill, customer, table or payment', 'aria-label': 'Find a bill', oninput: find })),
@@ -832,6 +911,7 @@ const tile = (tone, ico, label, value, note, onclick) => h(onclick ? 'button' : 
 const duesPage = () => customers({ tab: 'dues' });
 
 async function customers({ tab = 'dashboard', filter = 'all', message = `Hello {name}, we miss you at ${me.settings.name}!`, heading } = {}) {
+  if(me.role==='staff' && tab==='dashboard') tab='people';
   const [all, { owed, bills, collections }, feedback] = await Promise.all([api('/api/customers'), api('/api/dues'), api('/api/feedback')]);
   for (const k of Object.keys(retries)) delete retries[k]; // the page now shows what was saved, so anything typed next is new
   heading ||= tab === 'dues' ? 'Customer Dues' : 'Customers';
@@ -940,7 +1020,7 @@ async function customers({ tab = 'dashboard', filter = 'all', message = `Hello {
     table(['When', 'Bill', 'Rating', 'Comment'], feedback.map(f => [f.created_at.replace('T', ' '), `${f.fy}/${f.number}`, '★'.repeat(f.rating), f.comment])));
 
   show(h('h1', {}, heading),
-    tabs([['dashboard', 'Dashboard'], ['dues', `Dues${debtors.length ? ` · ${debtors.length}` : ''}`], ['people', 'People'], ['feedback', 'Feedback']], tab, k => go({ tab: k })),
+    tabs([['dashboard', 'Dashboard'], ['dues', `Dues${debtors.length ? ` · ${debtors.length}` : ''}`], ['people', 'People'], ['feedback', 'Feedback']].filter(([k])=>me.role==='owner'||k!=='dashboard'), tab, k => go({ tab: k })),
     { dashboard, dues: duesTab, people: peopleTab, feedback: feedbackTab }[tab]());
 }
 
@@ -1096,6 +1176,17 @@ async function expensesPage() {
   const [rows, totals] = await Promise.all([api('/api/expenses'), api('/api/expenses/totals')]);
   const nice = d => new Date(`${d}T12:00`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
   const perDay = new Map(totals.days.map(d => [d.day, d.total]));
+  if (me.role==='staff') {
+    const paint = days => {
+      const list=rows.filter(r=>!days||r.created_at.slice(0,10)>=day(1-days));
+      show(h('h1',{},'Expenses'),h('div',{class:'splitLine'},h('b',{},rs(list.reduce((sum,r)=>sum+r.amount,0)),' spent'),
+        h('button',{class:'go',onclick:newExpense(expensesPage)},'+ Expense')),
+        h('select',{'aria-label':'Date range',value:days,onchange:e=>paint(Number(e.target.value))},[[1,'Today'],[7,'7 days'],[30,'30 days'],[0,'All dates']].map(([value,label])=>h('option',{value},label))),
+        list.map(e=>h('div',{class:'splitLine card'},h('div',{},h('b',{},e.note),h('small',{},nice(e.created_at.slice(0,10)),' · ',e.user)),h('strong',{},rs(e.amount)))),
+        !list.length&&h('p',{class:'muted'},'No expenses recorded.'));
+    };
+    return paint(1);
+  }
   const week = [...Array(7)].map((_, i) => day(i - 6));
   const biggest = [...rows].filter(e => e.created_at.slice(0, 10) >= day(-29)).sort((a, b) => b.amount - a.amount);
   const usual = week.slice(0, 6).reduce((s, d) => s + (perDay.get(d) || 0), 0) / 6;
@@ -1187,7 +1278,7 @@ function fieldsFor({ categories = [], items = [], ingredients = [] }) {
     recipes: [pick('item_id', 'Item', items), pick('ingredient_id', 'Ingredient', ingredients), num('qty', 'Quantity used per item', ''), active],
     vendors: [text('name', 'Name', { required: true }), text('phone', 'Phone'), active],
     customers: [text('name', 'Name', { required: true }), text('phone', 'Phone', { required: true }), text('email', 'Email'), text('address', 'Address'), text('birthday', 'Birthday', { type: 'date' }), text('notes', 'Notes'), active],
-    users: [text('name', 'Name', { required: true }), { name: 'role', label: 'Role', type: 'select', value: 'cashier', options: ['owner', 'cashier', 'captain', 'kitchen'].map(v => ({ value: v, label: v })) }, text('pin', 'PIN (leave empty to keep)', { type: 'password' }), active],
+    users: [text('name', 'Name', { required: true }), { name: 'role', label: 'Role', type: 'select', value: 'staff', options: ['owner', 'staff'].map(v => ({ value: v, label: v })) }, text('pin', 'PIN (leave empty to keep)', { type: 'password' }), active],
   };
   return FIELDS;
 }
@@ -1225,9 +1316,9 @@ async function manage(entity = 'variations') {
   const shown = fields.filter(f => f.name !== 'pin' && !f.formOnly);
   show(h('h1', {}, 'Manage'),
     h('p', { class: 'muted' }, 'Items and sections are under Menu.'),
-    h('div', { class: 'row' }, Object.keys(FIELDS).filter(k => k !== 'items' && k !== 'categories').map(k => h('button', { class: k === entity ? 'on' : '', onclick: () => manage(k) }, { categories: 'Categories', items: 'Items', variations: 'Sizes', addons: 'Add-ons', tables: 'Tables', ingredients: 'Ingredients', recipes: 'Recipes', vendors: 'Vendors', customers: 'Customers', users: 'Staff' }[k]))),
-    h('div', { class: 'card' }, h('div', { class: 'row end' }, h('button', { class: 'primary', onclick: edit(null) }, 'Add')),
-      table([...shown.map(f => f.label), ''], rows.map(row => [...shown.map(f => cell(row, f)), h('div', { class: 'row' }, h('button', { onclick: edit(row) }, 'Edit'), entity === 'tables' && tableQr(row), entity === 'tables' && h('button', { onclick: run(async () => {
+    h('div', { class: 'row' }, Object.keys(FIELDS).filter(k => k !== 'items' && k !== 'categories').map(k => h('button', { class: k === entity ? 'on' : '', onclick: () => manage(k) }, { categories: 'Categories', items: 'Items', variations: 'Sizes', addons: 'Add-ons', tables: 'Tables', ingredients: 'Ingredients', recipes: 'Recipes', vendors: 'Vendors', customers: 'Customers', users: 'Access' }[k]))),
+    h('div', { class: 'card' }, entity === 'users' ? h('p', { class: 'muted' }, 'Two workspaces: Owner manages the café; Staff runs service. Previous accounts remain inactive to preserve their records.') : h('div', { class: 'row end' }, h('button', { class: 'primary', onclick: edit(null) }, 'Add')),
+      table([...shown.map(f => f.label), ''], rows.map(row => [...shown.map(f => cell(row, f)), h('div', { class: 'row' }, entity !== 'users' && h('button', { onclick: edit(row) }, 'Edit'), entity === 'tables' && tableQr(row), entity === 'tables' && h('button', { onclick: run(async () => {
         if (!await ask(`New QR code for table ${row.name}?`, [], 'Replace it', h('p', {}, 'The printed code on that table stops working. Print the new one.'))) return;
         await api(`/api/tables/${row.id}/newkey`, {});
         await manage(entity);
@@ -1355,16 +1446,38 @@ async function settings() {
 
 /* ---------- shell ---------- */
 const PAGES = {
-  overview: ['Overview', overviewPage, ['owner'], 'Overview', 'Workspace'], floor: ['Tables', floorPage, ['owner', 'cashier', 'captain'], 'Tables', 'Workspace'],
-  sell: ['Sell', sell, ['owner', 'cashier', 'captain'], 'Plus', 'Workspace'], kitchen: ['Kitchen', kitchen, ['owner', 'cashier', 'captain', 'kitchen'], 'Kitchen', 'Workspace'],
-  bills: ['Orders', () => bills(), ['owner', 'cashier'], 'Orders', 'Workspace'], takeaway: ['Takeaway', takeawayPage, ['owner', 'cashier', 'captain'], 'Bag', 'Workspace'],
-  customers: ['Customers', customers, ['owner', 'cashier'], 'Customers', 'Workspace'],
-  stock: ['Pantry', () => stockPage(), ['owner', 'cashier'], 'Inventory', 'Operations'], dues: ['Dues', duesPage, ['owner', 'cashier'], 'Customer Dues', 'Operations'],
-  expenses: ['Expenses', expensesPage, ['owner', 'cashier'], 'Expenses', 'Operations'],
-  bookings: ['Bookings', bookings, ['owner', 'cashier', 'captain'], 'Date', 'Operations'], delivery: ['Delivery', deliveries, ['owner', 'cashier', 'captain'], 'Time', 'Operations'],
-  reports: ['Reports', reports, ['owner', 'cashier'], 'Reports', 'Operations'],
+  overview: ['Overview', overviewPage, ['owner'], 'Overview', 'Workspace'], floor: ['Tables', floorPage, ['owner', 'staff'], 'Tables', 'Workspace'],
+  sell: ['Sell', sell, ['owner', 'staff'], 'Plus', 'Workspace'], kitchen: ['Kitchen', kitchen, ['owner', 'staff'], 'Kitchen', 'Workspace'],
+  bills: ['Orders', () => bills(), ['owner', 'staff'], 'Orders', 'Workspace'], takeaway: ['Takeaway', takeawayPage, ['owner', 'staff'], 'Bag', 'Workspace'],
+  customers: ['Customers', customers, ['owner', 'staff'], 'Customers', 'Workspace'],
+  recipes: ['Recipes', async()=>{await floorPage();await recipes(api,await api('/api/menu'));}, ['staff'], 'Orders', 'Operations'],
+  stock: ['Pantry', () => stockPage(), ['owner', 'staff'], 'Inventory', 'Operations'], dues: ['Dues', duesPage, ['owner', 'staff'], 'Customer Dues', 'Operations'],
+  expenses: ['Expenses', expensesPage, ['owner', 'staff'], 'Expenses', 'Operations'],
+  bookings: ['Bookings', bookings, ['owner', 'staff'], 'Date', 'Operations'], delivery: ['Delivery', deliveries, ['owner', 'staff'], 'Time', 'Operations'],
+  reports: ['Reports', reports, ['owner'], 'Reports', 'Operations'],
   menu: ['Menu', menuPage, ['owner'], 'Menu', 'Manage'], manage: ['Manage', manage, ['owner'], 'Bars', 'Manage'], settings: ['Settings', settings, ['owner'], 'Settings', 'Manage'],
 };
+
+function updateKitchenBadge(ready) {
+  const badge = document.getElementById('kitchen-ready');
+  if (!badge) return;
+  badge.textContent = String(ready);
+  badge.hidden = !ready;
+  badge.setAttribute('aria-label', `${ready} ready to serve`);
+}
+
+function staffViewControl() {
+  let view;
+  try { view = localStorage.getItem('tiffin-staff-view'); } catch { /* use the device size */ }
+  if (!['phone', 'desktop'].includes(view)) view = matchMedia('(max-width: 850px)').matches ? 'phone' : 'desktop';
+  const buttons = ['phone', 'desktop'].map(mode => h('button', { type: 'button', 'aria-pressed': String(view === mode), onclick: () => {
+    document.body.dataset.staffView = mode;
+    try { localStorage.setItem('tiffin-staff-view', mode); } catch { /* the view still works without persistence */ }
+    buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(['phone', 'desktop'][i] === mode)));
+  } }, mode === 'phone' ? 'Phone' : 'Desktop'));
+  document.body.dataset.staffView = view;
+  return h('div', { class: 'viewToggle', role: 'group', 'aria-label': 'Staff view' }, buttons);
+}
 
 async function route() {
   if (!me) return;
@@ -1372,8 +1485,16 @@ async function route() {
   clearInterval(poll);
   freshness(true);
   const allowed = Object.entries(PAGES).filter(([, p]) => p[2].includes(me.role));
-  const key = allowed.find(([k]) => `#${k}` === location.hash)?.[0] || allowed[0][0];
-  for (const a of document.querySelectorAll('nav a')) a.classList.toggle('on', a.hash === `#${key}`);
+  let key = allowed.find(([k]) => `#${k}` === location.hash)?.[0] || allowed[0][0];
+  if(me.role==='staff'){
+    if(key==='sell'&&!pick) { key='floor'; history.replaceState(null,'','#floor'); }
+    document.getElementById('more')?.close();
+    document.body.dataset.staffPage=key;
+    window.scrollTo(0,0);
+    const more=document.querySelector('.moreButton');
+    more?.classList.toggle('on',!['floor','kitchen','bills','takeaway','sell'].includes(key));
+  }
+  for (const a of document.querySelectorAll('nav a, #more a')) a.classList.toggle('on', a.hash === `#${key}`);
   for (const p of document.querySelectorAll('[popover]:popover-open')) p.hidePopover();
   document.querySelector('nav a.on')?.scrollIntoView({ block: 'nearest', inline: 'center' }); // on a phone the menu scrolls sideways
   for (const old of document.querySelectorAll('.toast.bad, .toast.undo')) old.remove(); // they belong to the screen being left
@@ -1388,21 +1509,25 @@ async function start() {
   try { me = await api('/api/me'); } catch { return signIn(); }
   const crew = me.role !== 'owner';
   const mine = Object.entries(PAGES).filter(([, p]) => p[2].includes(me.role));
-  const link = ([k, [label, , , ico]]) => h('a', { href: `#${k}` }, icon(ico), label);
-  let group;
-  const links = crew
-    ? [mine.slice(0, 4).map(link), mine.length > 4 && [h('button', { popovertarget: 'more', class: 'moreButton' }, icon('Bars'), 'More'), h('div', { id: 'more', popover: 'auto' }, mine.slice(4).map(link))]]
-    : mine.map(entry => { const section = entry[1][4]; return [section !== group && h('span', { class: 'kicker' }, (group = section)), link(entry)]; });
-  const bar = (ico, label, onclick) => h('button', { onclick }, icon(ico), label);
-  const actions = [bar('Back', 'Back', () => history.back()), bar('Home', 'Home', () => { location.hash = ''; }), h('span', { class: 'grow' }),
-    h('span', { class: 'avatar', 'aria-hidden': 'true' }, me.name[0]), h('b', { class: 'who' }, me.name),
-    bar('Lock', 'Lock', run(async () => { await api('/api/logout', {}); me = null; drafts.clear(); await signIn(); }))];
-  const brand = [h('img', { src: '/bean.svg', alt: '' }), me.settings.name];
+  const lock=run(async()=>{await api('/api/logout',{});me=null;drafts.clear();pick=null;
+    history.replaceState(null,'',location.pathname);await signIn();});
   document.body.classList.toggle('crew', crew);
-  document.body.replaceChildren(...(crew
-    ? [h('div', { class: 'page' }, h('header', {}, h('b', { class: 'crewBrand' }, brand), h('nav', {}, links), actions), main)]
-    : [h('nav', { id: 'side', popover: 'auto' }, h('b', {}, brand), links),
-      h('div', { class: 'page' }, h('header', {}, h('button', { class: 'menuButton', popovertarget: 'side' }, icon('Bars'), 'Menu'), actions), main)]));
+  delete document.body.dataset.staffPage;
+  if(crew) {
+    const back=()=>{ if(location.hash==='#sell' && main.querySelector('.orderDock')) history.back(); else location.hash='floor'; };
+    const shell=staffNav({mine,icon,me,lock,toggle:staffViewControl(),back});
+    document.body.replaceChildren(h('div',{class:'page'},shell,main));
+    return route();
+  }
+  const link = ([k, [label, , , ico]]) => h('a', { href: '#'+k }, icon(ico), label);
+  let group;
+  const links=mine.map(entry => { const section = entry[1][4]; return [section !== group && h('span', { class: 'kicker' }, (group = section)), link(entry)]; });
+  const bar = (ico, label, onclick) => h('button', { onclick }, icon(ico), label);
+  const actions = [bar('Back','Back',()=>history.back()),bar('Home','Home',()=>{location.hash='';}),h('span',{class:'grow'}),
+    h('span',{class:'avatar','aria-hidden':'true'},me.name[0]),h('b',{class:'who'},me.name),bar('Lock','Lock',lock)];
+  const brand = [h('img',{src:'/bean.svg',alt:''}),me.settings.name];
+  document.body.replaceChildren(h('nav',{id:'side',popover:'auto'},h('b',{},brand),links),
+    h('div',{class:'page'},h('header',{},h('button',{class:'menuButton',popovertarget:'side'},icon('Bars'),'Menu'),actions),main));
   await route();
 }
 addEventListener('hashchange', route);

@@ -1,5 +1,5 @@
 // Demo data for trying the app. Refuses to run on a database that already has users.
-// Demo PINs (never use these in a real restaurant): owner 1111, cashier 2222, captain 3333, kitchen 4444.
+// Service PINs: Owner 1212, Staff 0000.
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { openDb } from './db.js';
@@ -10,10 +10,11 @@ const db = openDb(process.env.TIFFIN_DB || join(dirname(fileURLToPath(import.met
 if (db.prepare('SELECT 1 FROM users').get()) console.log('This database is already in use, demo data not added.');
 else tx(db, () => {
   const put = (table, row) => Number(db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row)).lastInsertRowid);
-  for (const [name, role, pin] of [['Owner', 'owner', 1111], ['Cashier', 'cashier', 2222], ['Captain', 'captain', 3333], ['Kitchen', 'kitchen', 4444]])
+  for (const [name, role, pin] of [['Owner', 'owner', '1212'], ['Staff', 'staff', '0000']])
     put('users', { name, role, pin_hash: hashPin(pin) });
   for (const [key, value] of Object.entries({ name: 'Demo Tiffin House', address: '12 Market Road', phone: '9000000000', bill_footer: 'Thank you, come again', loyalty_percent: '5', point_value: '100', about: 'South Indian breakfast and meals.' }))
     put('settings', { key, value });
+  put('settings', { key: 'service_accounts', value: 'two-v1' });
   const flour = put('ingredients', { name: 'Dosa batter', unit: 'kg', low_at: 3, cost: 8000 });
   const milk = put('ingredients', { name: 'Milk', unit: 'l', low_at: 5, cost: 6000 });
   for (const [ingredient_id, qty] of [[flour, 12], [milk, 4]])

@@ -24,16 +24,20 @@ Open http://localhost:4790. The sample accounts and their PINs are listed at the
 npm start
 ```
 
-1. On the counter computer, open http://localhost:4790 and create the owner account. This step only works on that computer.
-2. Under **Menu**, add sections and items. Under **Manage**, add sizes, add-ons, tables and staff.
+1. Before the first start, put `TIFFIN_OWNER_PIN` and `TIFFIN_STAFF_PIN` on separate lines in the ignored `.env` file using `NAME=value`. Choose distinct four-digit values for the counter. Start the server and open http://localhost:4790.
+2. Under **Menu**, add sections and items. Under **Manage**, add sizes, add-ons and tables.
 3. Under **Settings**, fill in the restaurant name, address, GSTIN and UPI ID.
 4. On other devices, open `http://<counter computer's IP>:4790`. `ipconfig` shows the IP. When Windows asks about Node.js, allow it on private networks only.
 
 Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds the bill to the rupee.
 
+## Staff 09 preview
+
+Run `npm run staff` and open http://localhost:4793/ for the standalone LAN design. See the [editing notes](prototypes/cn-360b/README.md). For the SQLite practice counter with the 403-item menu, run `npm run preview:kaffa`. Both demos use fictional data.
+
 ## Kaffa House
 
-`node kaffa/setup.js` loads the café's details, its 403-item menu and 8 tables into a new database, then `npm start` asks the owner to create an account. Prices are loaded with 0% GST, matching the café's prototype; confirm that before billing. The vegetarian marks were guessed from dish names, so check every one under Menu. Pancakes, some burgers and a few other unclear dishes are marked non-veg.
+`node kaffa/setup.js` loads the café's details, its 403-item menu and 8 tables into a new database. `npm start` provisions the Owner and Staff accounts. Prices are loaded with 0% GST, matching the café's prototype; confirm that before billing. The vegetarian marks were guessed from dish names, so check every one under Menu. Pancakes, some burgers and a few other unclear dishes are marked non-veg.
 
 ## What it does
 
@@ -64,7 +68,9 @@ Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds t
 
 Orders from customers wait on the billing screen until staff accept them.
 
-Staff roles: the owner can do everything. A cashier bills, manages stock, sees reports, collects dues and counts the drawer. A completely free bill needs the owner's PIN. Discounts short of that are not capped; each one is in the audit log. A captain takes orders. Kitchen staff see the kitchen screen. Only the owner can cancel a saved bill, a reason is required, and the cancelled bill stays on record. A table with a running order has to be billed or voided before an older bill from it can be cancelled.
+There are two sign-in accounts: Owner and Staff. Staff takes orders, bills, works the kitchen queue, manages stock, collects dues and counts the drawer. The owner also has reports, analytics, settings and audit access. A completely free bill needs the owner's PIN. Discounts short of that are not capped; each one is in the audit log. Only the owner can cancel a saved bill, a reason is required, and the cancelled bill stays on record. A table with a running order has to be billed or voided before an older bill from it can be cancelled.
+
+The first startup configured with the two PINs migrates existing sign-ins to these two accounts and signs out existing sessions. Previous operator rows remain inactive so old orders retain their operator IDs. This migration runs once; restarting does not reset PIN hashes or revoke new sessions. Additional accounts cannot be created through the API. The generic setup path is retained for integration fixtures through `createApp(file, { serviceAccounts: false })`.
 
 Five wrong PINs lock that account on that device for a minute, and each further miss doubles the wait, up to an hour. Twenty wrong PINs on one account from any mix of devices lock it everywhere except the counter computer. Restarting the server clears the locks.
 

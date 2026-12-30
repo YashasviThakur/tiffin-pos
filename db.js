@@ -2,7 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, existsSync, readdirSync, rmSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { today } from './core.js';
+import { today, tx } from './core.js';
 
 const APPEND_ONLY = ['bills', 'bill_cancels', 'audit', 'stock_moves', 'ledger', 'dues'];
 
@@ -14,7 +14,7 @@ export function openDb(file) {
     PRAGMA synchronous = FULL;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK (role IN ('owner','cashier','captain','kitchen')), pin_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK (role IN ('owner','staff','cashier','captain','kitchen')), pin_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, category_id INTEGER NOT NULL REFERENCES categories(id), name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL CHECK (price >= 0), tax_rate REAL NOT NULL DEFAULT 5, veg INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, photo TEXT NOT NULL DEFAULT '');
@@ -23,6 +23,7 @@ export function openDb(file) {
     CREATE TABLE IF NOT EXISTS tables (id INTEGER PRIMARY KEY, name TEXT NOT NULL, seats INTEGER NOT NULL DEFAULT 4, key TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL UNIQUE, email TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', birthday TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, type TEXT NOT NULL CHECK (type IN ('dine','takeaway','delivery')), source TEXT NOT NULL DEFAULT 'pos', status TEXT NOT NULL CHECK (status IN ('pending','open','billed','void')), table_id INTEGER REFERENCES tables(id), customer_id INTEGER REFERENCES customers(id), token INTEGER, note TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', user_id INTEGER, created_at TEXT NOT NULL, guests INTEGER NOT NULL DEFAULT 0, rider TEXT NOT NULL DEFAULT '', delivery TEXT NOT NULL DEFAULT '', guest_name TEXT NOT NULL DEFAULT '', guest_phone TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS table_service (order_id INTEGER PRIMARY KEY REFERENCES orders(id), server TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS order_lines (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id), item_id INTEGER REFERENCES items(id), name TEXT NOT NULL, qty INTEGER NOT NULL CHECK (qty > 0), price INTEGER NOT NULL, tax_rate REAL NOT NULL, note TEXT NOT NULL DEFAULT '', kot INTEGER, kitchen TEXT NOT NULL DEFAULT 'new' CHECK (kitchen IN ('new','preparing','ready','served')), cancelled INTEGER NOT NULL DEFAULT 0, sent_at TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS order_lines_order ON order_lines(order_id);
     CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, order_id INTEGER NOT NULL);
@@ -46,6 +47,15 @@ export function openDb(file) {
     CREATE TABLE IF NOT EXISTS synced (what TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS hq_bills (uid TEXT PRIMARY KEY, outlet TEXT NOT NULL, total INTEGER NOT NULL, created_at TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
   `);
+  // SQLite cannot alter a CHECK constraint. Copy every operator with the same ID;
+  // historical orders and sessions continue referring to the same records.
+  if (!db.prepare("SELECT sql FROM sqlite_master WHERE name='users'").get().sql.includes("'staff'")) {
+    tx(db, () => db.exec(`
+      CREATE TABLE users_next (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK (role IN ('owner','staff','cashier','captain','kitchen')), pin_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+      INSERT INTO users_next SELECT * FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_next RENAME TO users;`));
+  }
   for (const t of APPEND_ONLY) for (const op of ['UPDATE', 'DELETE'])
     db.exec(`CREATE TRIGGER IF NOT EXISTS ${t}_no_${op.toLowerCase()} BEFORE ${op} ON ${t} BEGIN SELECT RAISE(ABORT, '${t} is append-only'); END;`);
   return db;

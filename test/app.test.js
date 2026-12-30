@@ -16,7 +16,7 @@ import { toCsv, fromCsv } from '../public/csv.js';
 const dir = mkdtempSync(join(tmpdir(), 'tiffin-'));
 const apps = [];
 async function start(name) {
-  const app = createApp(join(dir, `${name}.db`));
+  const app = createApp(join(dir, `${name}.db`), { serviceAccounts: false });
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   app.url = `http://127.0.0.1:${app.server.address().port}`;
   apps.push(app);

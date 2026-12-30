@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, resolve, sep } from 'node:path';
 import qrcode from 'qrcode-generator';
 import { openDb, backup } from './db.js';
+import { configureServiceAccounts } from './accounts.js';
 import * as core from './core.js';
 import * as books from './books.js';
 import { floor, overview, popular, debrief, expenseTotals } from './views.js';
@@ -63,6 +64,7 @@ function clean(entity, body, creating) {
 
 function save(db, entity, id, body, user) {
   return tx(db, () => {
+    if (entity === 'users' && setting(db, 'service_accounts')) bad('Access is managed through the Owner and Staff accounts only');
     const row = clean(entity, body, !id);
     const cols = Object.keys(row);
     if (!cols.length) bad('Nothing to save');
@@ -178,7 +180,7 @@ export async function pushToHq(db) {
   return { sent: bills.length + cancels.length };
 }
 
-const OWNER = ['owner'], CASH = ['owner', 'cashier'], FLOOR = ['owner', 'cashier', 'captain'], ANY = ['owner', 'cashier', 'captain', 'kitchen'];
+const OWNER = ['owner'], CASH = ['owner', 'staff', 'cashier'], FLOOR = ['owner', 'staff', 'cashier', 'captain'], ANY = ['owner', 'staff', 'cashier', 'captain', 'kitchen'];
 
 function routes(db, file) {
   const r = [], limit = limiter(), pins = lockout(5), accounts = lockout(20);
@@ -187,7 +189,7 @@ function routes(db, file) {
   const post = (path, roles, fn) => add('POST', path, roles, fn);
 
   // sign-in
-  get('/api/boot', null, () => ({ setup: !db.prepare('SELECT 1 FROM users').get(), users: db.prepare('SELECT id,name FROM users WHERE active=1 ORDER BY name').all(), name: setting(db, 'name', 'Tiffin') }));
+  get('/api/boot', null, () => ({ setup: !db.prepare('SELECT 1 FROM users').get(), users: db.prepare('SELECT id,name,role FROM users WHERE active=1 ORDER BY name').all(), name: setting(db, 'name', 'Tiffin') }));
   post('/api/setup', null, ({ body, req }) => tx(db, () => {
     if (db.prepare('SELECT 1 FROM users').get()) bad('Already set up', 409);
     if (!isLocal(req.socket.remoteAddress) || req.headers['x-forwarded-for']) bad('Do first-time setup on the server computer itself', 403);
@@ -249,8 +251,43 @@ function routes(db, file) {
   get('/api/deliveries', FLOOR, () => db.prepare(`SELECT o.id, o.token, o.source, o.status, o.address, o.rider, o.delivery, o.created_at, c.name customer_name, c.phone customer_phone,
     (SELECT total FROM bills b WHERE b.order_id=o.id AND b.uid NOT IN (SELECT bill_uid FROM bill_cancels) ORDER BY b.id DESC LIMIT 1) total
     FROM orders o LEFT JOIN customers c ON c.id=o.customer_id WHERE o.type='delivery' AND o.status IN ('open','billed') AND o.created_at>=? ORDER BY o.id DESC`).all(core.since(18)));
-  get('/api/kitchen', ANY, ({ query }) => db.prepare(`SELECT l.id, l.order_id, l.name, l.qty, l.note, l.kot, l.sent_at, l.kitchen, o.type, o.token, o.note order_note, t.name table_name FROM order_lines l
+  // The floor can re-seat a party without copying or recreating its tickets.
+  post('/api/orders/:id/transfer', FLOOR, ({ params: [id], body, user }) => tx(db, () => {
+    const order = core.getOrder(db, id), target = int(body.table_id, 'Table');
+    if (order.type !== 'dine' || order.status !== 'open' || order.table_id !== Number(body.from)) bad('This table changed. Refresh the floor.', 409);
+    if (!db.prepare('SELECT 1 FROM tables WHERE active=1 AND id=?').get(target)) bad('Unknown table');
+    if (db.prepare("SELECT 1 FROM orders WHERE table_id=? AND status IN ('open','pending')").get(target)) bad('Table is already in use', 409);
+    db.prepare('UPDATE orders SET table_id=? WHERE id=?').run(target, order.id);
+    audit(db, user.name, 'transfer', { order: order.id, from: order.table_id, to: target });
+    return core.getOrder(db, id);
+  }));
+  post('/api/orders/:id/service', FLOOR, ({ params: [id], body, user }) => tx(db, () => {
+    const order = core.getOrder(db, id);
+    if (order.status !== 'open') bad('Order is no longer open', 409);
+    if (body.note !== undefined && body.previous !== order.note) bad('Instructions changed. Reopen the order to review them.', 409);
+    const note = body.note === undefined ? order.note : text(body.note, 600);
+    const name = order.customer_id || body.name === undefined ? order.guest_name : text(body.name, 80);
+    const phone = order.customer_id || body.phone === undefined ? order.guest_phone : text(body.phone, 24);
+    if (phone && !/^[+0-9 ()-]{7,24}$/.test(phone)) bad('Check the phone number');
+    db.prepare('UPDATE orders SET note=?,guest_name=?,guest_phone=? WHERE id=?').run(note, name, phone, order.id);
+    if (body.server) db.prepare('INSERT OR REPLACE INTO table_service(order_id,server) VALUES (?,?)').run(order.id, text(body.server,45));
+    audit(db, user.name, 'service_details', { order: order.id });
+    return core.getOrder(db, id);
+  }));
+  post('/api/reservations', FLOOR, ({ body, user }) => tx(db, () => {
+    const table = int(body.table_id, 'Table'), at = text(body.at, 16), name = text(body.name, 80);
+    if (!name || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(at) || !Number.isFinite(Date.parse(at)) || at < now().slice(0,16)) bad('Choose a guest and an upcoming time');
+    if (!db.prepare('SELECT 1 FROM tables WHERE active=1 AND id=?').get(table)) bad('Unknown table');
+    if (db.prepare("SELECT 1 FROM reservations WHERE table_id=? AND status='confirmed' AND substr(at,1,16)=?").get(table,at)) bad('This slot is already booked',409);
+    const r = db.prepare("INSERT INTO reservations (name,phone,party,at,table_id,status,created_at) VALUES (?,?,?,?,?,'confirmed',?)")
+      .run(name,text(body.phone,24),int(body.party,'Guests',1,100),at,table,now());
+    audit(db,user.name,'reservation',{ id: Number(r.lastInsertRowid), table, at });
+    return { ok:true };
+  }));
+
+  get('/api/kitchen', ANY, ({ query }) => db.prepare(`SELECT l.id, l.order_id, l.name, l.qty, l.note, l.kot, l.sent_at, l.kitchen, o.type, o.token, o.note order_note, t.name table_name, COALESCE(c.name,o.guest_name) customer, i.veg FROM order_lines l
     JOIN orders o ON o.id=l.order_id LEFT JOIN tables t ON t.id=o.table_id
+    LEFT JOIN customers c ON c.id=o.customer_id LEFT JOIN items i ON i.id=l.item_id
     WHERE l.sent_at>=? AND l.cancelled=0 AND (l.kitchen='served')=? AND o.status<>'void' ORDER BY l.sent_at, l.id`).all(core.since(18), query.has('served') ? 1 : 0));
   post('/api/lines/:id/status', ANY, ({ params: [id], body }) => {
     if (!['new', 'preparing', 'ready', 'served'].includes(body.status)) bad('Unknown status');
@@ -350,7 +387,7 @@ function routes(db, file) {
   get('/api/feedback', CASH, () => db.prepare('SELECT f.*, b.fy, b.number FROM feedback f LEFT JOIN bills b ON b.uid=f.bill_uid ORDER BY f.id DESC LIMIT 200').all());
 
   // reports, audit, settings, ask
-  get('/api/report/:name', CASH, ({ params: [name], query }) => {
+  get('/api/report/:name', ['owner', 'cashier'], ({ params: [name], query }) => {
     const [from, to] = [query.get('from') || core.today(), query.get('to') || core.today()];
     if (name === 'tally') return { download: `tally-${from}-${to}.xml`, type: 'application/xml', body: tallyXml(db, from, to) };
     const data = report(db, name, from, to);
@@ -455,8 +492,12 @@ async function readBody(req, max) {
   return bad('Request is not valid JSON');
 }
 
-export function createApp(file) {
+export function createApp(file, { serviceAccounts = true } = {}) {
   const db = openDb(file);
+  if (serviceAccounts) {
+    try { configureServiceAccounts(db, serviceAccounts === true ? undefined : serviceAccounts); }
+    catch (error) { db.close(); throw error; }
+  }
   const table = routes(db, file);
   const server = http.createServer(async (req, res) => {
     res.setHeader('x-content-type-options', 'nosniff');

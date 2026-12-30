@@ -119,7 +119,7 @@ export function createOrder(db, o, { source, status, userId = null }) {
     // an order nobody has accepted yet must not add to the customer list
     const waiting = status === 'pending';
     const customer = findCustomer(db, o.phone, o.name, o.address, !waiting);
-    const phone = waiting ? phoneOf(o.phone) : '', name = waiting ? text(o.name, 80) : '';
+    const phone = waiting ? phoneOf(o.phone) : '', name = waiting || !customer ? text(o.name, 80) : '';
     if (running) {
       if (o.guests) db.prepare('UPDATE orders SET guests=? WHERE id=?').run(int(o.guests, 'Guests', 0, 200), running.id);
       join(db, running.id, text(o.note), customer, phone, name);
@@ -129,13 +129,14 @@ export function createOrder(db, o, { source, status, userId = null }) {
     const token = type === 'dine' ? null : db.prepare(`SELECT COALESCE(MAX(token),0)+1 n FROM orders WHERE ${BUSINESS_DAY('created_at')}`).get(now()).n;
     const id = Number(db.prepare('INSERT INTO orders (type,source,status,table_id,customer_id,token,note,address,user_id,created_at,guests,guest_name,guest_phone) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(type, source, status, tableId, customer, token, text(o.note), text(o.address), userId, now(), int(o.guests || 0, 'Guests', 0, 200), name, phone).lastInsertRowid);
+    if (!waiting && text(o.server)) db.prepare('INSERT INTO table_service(order_id,server) VALUES (?,?)').run(id, text(o.server,45));
     addLines(db, id, o.lines);
     return id;
   }));
 }
 
 export function getOrder(db, id) {
-  const order = db.prepare(`SELECT o.*, t.name table_name, COALESCE(c.name, NULLIF(o.guest_name,'')) customer_name, COALESCE(c.phone, NULLIF(o.guest_phone,'')) customer_phone FROM orders o
+  const order = db.prepare(`SELECT o.*, (SELECT server FROM table_service WHERE order_id=o.id) server, t.name table_name, COALESCE(c.name, NULLIF(o.guest_name,'')) customer_name, COALESCE(c.phone, NULLIF(o.guest_phone,'')) customer_phone FROM orders o
     LEFT JOIN tables t ON t.id=o.table_id LEFT JOIN customers c ON c.id=o.customer_id WHERE o.id=?`).get(int(id, 'Order')) || bad('No such order', 404);
   order.lines = db.prepare('SELECT * FROM order_lines WHERE order_id=? AND cancelled=0 ORDER BY id').all(order.id);
   return order;
