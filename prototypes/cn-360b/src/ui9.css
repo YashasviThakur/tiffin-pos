@@ -141,3 +141,50 @@
 
 /* seating capacity: off the beige */
 .room8 .capacity8,.staff7 .crew .room8 .capacity8{background:linear-gradient(125deg,#fff,#f4efec);border:1px solid #e8e0da}
+
+/* tablet table view: readable side bar, one-tap queue, all tables on screen */
+.staff7 :is(.room8,.crewNav) button:focus-visible{outline:3px solid #1d6b4f;outline-offset:2px}
+@media(min-width:681px){
+.staff7 .room8{grid-template-columns:clamp(258px,31%,340px) minmax(0,1fr);gap:14px}
+.staff7 .room8.fold8{grid-template-columns:84px minmax(0,1fr)}
+.staff7 .room8 .jobs8{background:linear-gradient(180deg,#f3eeea,#efebe8);padding:8px}
+.staff7 .room8 .queueHead8{align-items:center;gap:8px;min-height:48px;border-radius:13px;padding:4px 4px 4px 8px}
+.staff7 .room8 .queueHead8 span{display:grid;place-items:center;width:42px;height:42px;border-radius:12px;background:#fff;font-size:24px;line-height:1}
+.staff7 .fold8 .queueHead8{writing-mode:horizontal-tb;flex-direction:column;justify-content:center;gap:4px;padding:10px 0;background:#fff;box-shadow:0 3px 8px #4933200f;font-size:13px}
+.staff7 .fold8 .queueHead8 span{transform:none;margin:2px 0 0;width:40px;height:30px;background:#f3eeea;font-size:20px}
+.rail9{display:grid;gap:7px;margin-top:8px}
+.staff7 .rail9 button{display:grid;justify-items:center;align-content:center;gap:2px;width:100%;min-height:60px;padding:5px 2px;border-radius:14px;background:linear-gradient(140deg,#fff,var(--bg8));border:1px solid color-mix(in srgb,var(--edge8) 50%,white);color:#322117;box-shadow:0 3px 6px #4933200d;animation:appear .25s ease-out}
+.rail9 b{font-size:17px;line-height:1.2}.rail9 small{font-size:11px;font-weight:700;color:var(--ink8);white-space:nowrap}
+.staff7 .rail9 button:active{transform:scale(.95)}
+
+/* filters: three, then two, filling both rows */
+.staff7 .room8 .filter8{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:8px 0}
+.staff7 .room8 .filter8 button{grid-column:span 2;min-height:44px;padding:4px;font-size:14px;border-radius:12px}
+.staff7 .room8 .filter8 button:nth-child(n+4){grid-column:span 3}
+
+/* queue cards */
+.staff7 .room8 .card9{margin:8px 0 0;padding:11px 12px;border-radius:14px;background:linear-gradient(130deg,#fff 55%,var(--bg8));border-left:4px solid var(--edge8);box-shadow:0 3px 7px #4933200d;animation:appear .25s ease-out}
+.staff7 .crew .card9>header{display:flex;justify-content:space-between;align-items:baseline;gap:8px;position:static;margin:0 0 5px;padding:0;min-height:0;background:none;color:#322117}
+.card9>header b{font-size:17px}.card9>header small{font-size:13px;color:#6d5d52;white-space:nowrap}
+.card9 ul{list-style:none;margin:6px 0 0;padding:0}
+.card9 li{display:flex;gap:7px;padding:3px 0;font-size:14px;line-height:1.35;overflow-wrap:anywhere}
+.card9 li>b{min-width:21px}.card9 li>span{min-width:0}
+.card9 p.notes9{margin:6px 0 0}
+.card9 .acts9{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.staff7 .room8 .card9 .acts9 button{flex:1 1 100px;min-height:44px;padding:6px 8px;font-size:14px;border-radius:12px}
+
+/* table cards: three across with the side bar open, more when folded or in landscape */
+.staff7 .room8 .seatsGrid8{grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px}
+.staff7 .room8 .tile8>button:first-child{min-height:136px;padding:13px}
+.staff7 .room8 .tile8 button b{font-size:18px}
+.staff7 .room8 .tile8 button small{font-size:14px}
+.staff7 .room8 .tile8 button strong{font-size:25px}
+.staff7 .room8 .tile8 .faint8 svg{width:28px;height:28px}
+.staff7 .room8 .tile8 .state{font-size:13.5px;padding:4px 10px 4px 9px}
+.staff7 .room8 .drawer8{margin-top:12px}
+}
+/* bottom menu only: keep the kitchen count beside its icon */
+@media(min-width:681px) and (max-width:1000px){
+.staff7 .crew .crewNav button{position:relative}
+.staff7 .crew .crewNav .badge{position:absolute;top:4px;left:calc(50% + 8px);right:auto;margin:0}
+}

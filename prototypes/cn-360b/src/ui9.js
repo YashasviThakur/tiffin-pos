@@ -15,15 +15,35 @@ return `<button class="take9 ${tone9(s)}" onclick="seat(0)"><span class=takeIcon
 <span class=takeText9><b>Takeaway</b><small>${p?esc(plainGuest8(p))+' · '+qty7(p)+(qty7(p)===1?' item':' items'):'Pack an order without a table'}</small></span>
 <span class=takeSide9>${p?`<strong>${money(total(p))}</strong><em>${s}</em>`:'<strong class=new9>＋ New</strong>'}</span></button>`
 }
+// Folded queue: one upright button per waiting order, named in words as well as colour.
+function rail9(j){
+let name=+j.t?'T'+j.t:icon('Takeaway',20),open=j.stage==='To pay'?'reviewDue('+j.t+')':j.order?'seat('+j.t+')':'queue8=true;render()'
+return `<button type=button class="st${j.stage.replaceAll(' ','')}" onclick="${open}" aria-label="${place(j.t)}, ${j.stage}, ${Math.floor((now()-j.start)/60000)} minutes"><b>${name}</b><small>${j.stage==='New items'?'New':j.stage}</small></button>`
+}
+// Tablet queue card: everything visible, one tap to act (the phone keeps the Staff 08 fold-out card).
+const wide9=matchMedia('(min-width:681px)')
+wide9.addEventListener('change',()=>{if(user>=0&&page==='Tables'&&!pop.open)render()})
+function card9(j){
+let {order:o,t,stage,start,i,closed}=j,k=d.tickets[i],prep=stage==='Preparing',ready=stage==='Ready',pay=stage==='To pay'
+let list=j.items.filter(x=>x.qty)
+let open=o?btn(pay?'Review '+money(total(o)):'Open order',(pay?'reviewDue(':'seat(')+t+')',pay?'primary':'soft'):closed&&allowed().includes('Orders')?btn('View bill','invoice('+closed.id+')','soft'):''
+let step=(prep||ready)&&allowed().includes('Kitchen')?btn(ready?'Mark served':'Mark ready','progressKOT('+i+')','green7'):''
+return `<article class="task8 card9 type${stage.replaceAll(' ','')}" aria-label="${place(t)}, ${stage}"><header><b>${place(t)}${k?' · #'+k.number:''}</b><small data-age=${start}>${Math.floor((now()-start)/60000)} min</small></header>
+${stageTag(stage)}
+<ul>${list.map(x=>`<li><b>${x.qty}×</b><span>${esc(x.name)}${x.note?.trim()?`<em class=notes9>${chips9(x.note)}</em>`:''}</span></li>`).join('')||'<li>No items yet</li>'}</ul>
+${j.note?.trim()?`<p class=notes9>${chips9(j.note)}</p>`:''}
+${open||step?`<div class=acts9>${open}${step}</div>`:''}</article>`
+}
 function floor8(){
 let jobs=prepJobs(),busy=Object.keys(d.open).filter(Number).length,n=d.config.count,ready=jobs.filter(j=>j.stage==='Ready').length
 let filter=j=>lane==='Active'||(lane==='Other'?['New items','Seated','Served'].includes(j.stage):j.stage===lane)
 let bookings=Object.keys(d.holds).sort((a,b)=>d.holds[a].time-d.holds[b].time)
 return `<div class="room8 ${queue8?'':'fold8'} ${boardTab==='Queue'?'phoneQueue8':''}">
 <div class=mobile8>${btn('Tables · '+busy+'/'+n,"switchBoard('Tables')",boardTab==='Tables'?'on':'')}${btn('Queue · '+jobs.length+(ready?' ('+ready+' ready)':''),"switchBoard('Queue')",boardTab==='Queue'?'on':'')}</div>
-<section class=jobs8><button class=queueHead8 aria-expanded="${queue8}" onclick="queue8=!queue8;render()">${icon('Kitchen',19)}<b>Service queue</b><em>${jobs.length}</em><span>${queue8?'‹':'›'}</span></button>
-<div class=queueList8><div class=filter8>${['Active','Ready','Preparing','To pay','Other'].map(s=>btn(s,"chooseLane('"+s+"')",lane===s?'on':'')).join('')}</div>
-${jobs.filter(filter).map(job8).join('')||'<p>No matching tickets.</p>'}</div></section>
+<section class=jobs8 aria-label="Service queue"><button type=button class=queueHead8 aria-expanded="${queue8}" aria-label="${queue8?'Hide':'Show'} service queue, ${jobs.length} waiting" onclick="queue8=!queue8;render()">${icon('Kitchen',22)}<b>${queue8?'Service queue':'Queue'}</b><em>${jobs.length}</em><span aria-hidden=true>${queue8?'‹':'›'}</span></button>
+${queue8?'':`<div class=rail9>${jobs.map(rail9).join('')}</div>`}
+<div class=queueList8><div class=filter8 role=group aria-label="Show in queue">${['Active','Ready','Preparing','To pay','Other'].map(s=>`<button type=button class="${lane===s?'on':''}" aria-pressed="${lane===s}" onclick="chooseLane('${s}')">${s}</button>`).join('')}</div>
+${jobs.filter(filter).map(wide9.matches?card9:job8).join('')||'<p>No matching tickets.</p>'}</div></section>
 <section class=seats8>${takeCard9()}
 <div class=capacity8><div><b>Seating capacity</b><small>${busy} of ${n} tables occupied · ${bookings.length} booked</small></div><span class=availableMeter><i style="width:${100*busy/n}%"></i></span></div>
 ${bookings.length?`<div class=reservations8>${bookings.map(t=>btn('T'+t+' · '+slotLabel8(d.holds[t])+' · '+esc(d.holds[t].name),'booking8('+t+')',dueSoon8(d.holds[t])?'soon8':'')).join('')}</div>`:''}

@@ -17,6 +17,12 @@ Open [index.html](index.html) in a modern browser. It is a single self-contained
 - Bill lines show serial number, item, quantity and price. Hold-to-pay is one second.
 - **Policy change:** staff approve a no-charge (NC) bill by sliding, with no owner PIN. The owner sees a notice afterwards.
 
+## Tablet table view
+
+- All eight tables fit on screen in portrait and landscape.
+- Service queue cards show their items and actions without expanding.
+- The folded side bar lists waiting orders as buttons named with the table and status.
+
 All payments and PIN checks are simulated. The browser stores demo changes under the key `cn360b-counter-06`, so notices reach the owner only in the same browser. Use fictional data only.
 
 `src/` holds the Staff 09 layer on its own for review. It is already built into `index.html`.
