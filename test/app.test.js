@@ -8,8 +8,10 @@ import { createApp, pushToHq, lanAddress } from '../server.js';
 import { calcBill, financialYear } from '../money.js';
 import { runSelect, runSelectGuarded } from '../ai.js';
 import { backup } from '../db.js';
+import { since } from '../core.js';
 import { run, paid } from '../public/common.js';
 import { csv } from '../reports.js';
+import { toCsv, fromCsv } from '../public/csv.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'tiffin-'));
 const apps = [];
@@ -665,4 +667,161 @@ test('mistyping the owner PIN now and then never locks approval out', async () =
       await ok(give('4321'));
     }
   } finally { delete process.env.TRUST_PROXY; }
+});
+
+test('one payment clears a customer’s bills oldest first, and a retry is not counted twice', async () => {
+  const number = phone();
+  const owe = async qty => {
+    const id = await dishOrder(qty);
+    return ok(billAs(cashier, id, { phone: number, name: 'Kiran', payments: [{ mode: 'due', amount: 10500 * qty }] }));
+  };
+  const first = await owe(1), second = await owe(1);
+  const mine = async () => (await ok(cashier('/api/dues'))).bills.filter(b => b.phone === number);
+  const customer = (await mine())[0].customer_id;
+  const collect = body => cashier(`/api/dues/customer/${customer}/collect`, body);
+  assert.equal((await captain(`/api/dues/customer/${customer}/collect`, { amount: 100, mode: 'cash', request: 'c0' })).status, 403);
+  assert.equal((await collect({ amount: 21001, mode: 'cash', request: 'c1' })).status, 400, 'more than is owed');
+  assert.equal((await collect({ amount: 15000, mode: 'cash' })).status, 400, 'no request id, no safe retry');
+  assert.equal((await ok(collect({ amount: 15000, mode: 'cash', request: 'c2' }))).owed, 6000);
+  assert.equal((await ok(collect({ amount: 15000, mode: 'cash', request: 'c2' }))).owed, 6000);
+  assert.deepEqual((await mine()).map(b => [b.uid, b.owed]), [[second.uid, 6000]]);
+  assert.ok(first.uid);
+});
+
+test('a shelf count writes the difference, once', async () => {
+  const id = (await ok(owner('/api/e/ingredients', { name: 'Beans', unit: 'kg', low_at: 1, cost: 0 }))).id;
+  await ok(owner('/api/stock/move', { ingredient_id: id, reason: 'purchase', qty: 5 }));
+  const count = counted => cashier('/api/stock/count', { ingredient_id: id, counted });
+  const now = async () => (await ok(cashier('/api/stock'))).find(i => i.id === id).stock;
+  assert.equal((await count(-1)).status, 400);
+  assert.equal((await count('')).status, 400, 'an empty box is not a count of nothing');
+  assert.equal((await captain('/api/stock/count', { ingredient_id: id, counted: 1 })).status, 403);
+  assert.equal((await ok(count(3.2))).change, -1.8);
+  assert.equal((await ok(count(3.2))).change, 0);
+  assert.equal(await now(), 3.2);
+});
+
+test('a menu file is previewed before it changes a price', async () => {
+  assert.equal((await cashier('/api/menu/export')).status, 403);
+  const file = await ok(owner('/api/menu/export'));
+  const rows = fromCsv(file);
+  assert.deepEqual(rows[0], ['id', 'serial', 'section', 'name', 'description', 'price', 'tax_rate', 'veg', 'on_menu']);
+  const at = name => rows.findIndex(r => r[3] === name);
+  const dosa = [...rows[at('Dosa')]];
+  assert.equal(dosa[5], '100.00');
+  dosa[5] = '120';
+  const send = (list, extra = {}) => owner('/api/menu/import', { text: toCsv([rows[0], ...list]), ...extra });
+  const price = async () => (await ok(owner('/api/menu'))).items.find(i => i.id === ids.dosa).price;
+
+  const plan = await ok(send([dosa, ['', '', 'Sweets', 'Kulfi', '', '60', '5', 'yes', 'yes']]));
+  assert.deepEqual(plan.changes.map(c => [c.name, c.isNew]), [['Dosa', false], ['Kulfi', true]]);
+  assert.deepEqual(plan.changes[0].fields.price, [10000, 12000]);
+  assert.deepEqual(plan.newSections, ['Sweets']);
+  assert.equal(await price(), 10000, 'a preview changes nothing');
+
+  const broken = await ok(send([dosa, ['', '', 'Sweets', 'Jalebi', '', '1,000', '', '', '']]));
+  assert.equal(broken.errors.length, 1);
+  assert.equal((await send([dosa, ['', '', 'Sweets', 'Jalebi', '', '1,000', '', '', '']], { apply: broken.version })).status, 400);
+  assert.equal(await price(), 10000);
+
+  const renamed = [...dosa]; renamed[3] = 'Ghee Dosa';
+  const ask = await ok(send([renamed]));
+  assert.equal(ask.changes[0].renamedFrom, 'Dosa');
+  assert.equal((await send([renamed], { apply: ask.version })).status, 400, 'a rename needs a tick');
+
+  assert.equal((await send([dosa], { apply: 'stale' })).status, 409);
+  const one = await ok(send([dosa]));
+  assert.equal((await ok(send([dosa], { apply: one.version }))).applied, 1);
+  assert.equal(await price(), 12000);
+  dosa[5] = '100';
+  const back = await ok(send([dosa]));
+  await ok(send([dosa], { apply: back.version }));
+});
+
+test('the debrief keeps sales figures from a cashier', async () => {
+  const mine = await ok(owner('/api/debrief'));
+  assert.ok(mine.some(f => f.area === 'sales'));
+  assert.ok((await ok(cashier('/api/debrief'))).every(f => !['sales', 'money'].includes(f.area)));
+  assert.equal((await captain('/api/debrief')).status, 403);
+  assert.equal((await cashier('/api/debrief/ai', {})).status, 403);
+  const spent = await ok(cashier('/api/expenses/totals'));
+  assert.ok(spent.month >= spent.week && spent.week >= spent.today);
+});
+
+test('a money or stock save that is retried after a lost reply is recorded once', async () => {
+  const twice = async (path, body) => { await ok(cashier(path, body)); await ok(cashier(path, body)); };
+  const total = async () => (await ok(cashier('/api/expenses'))).filter(e => e.note === 'Gas').length;
+  await twice('/api/expenses', { note: 'Gas', amount: 90000, request: 'retry-expense' });
+  assert.equal(await total(), 1);
+  const beans = (await ok(owner('/api/e/ingredients', { name: 'Sugar', unit: 'kg', low_at: 1, cost: 0 }))).id;
+  await twice('/api/stock/move', { ingredient_id: beans, reason: 'purchase', qty: 4, request: 'retry-stock' });
+  assert.equal((await ok(cashier('/api/stock'))).find(i => i.id === beans).stock, 4);
+  const number = phone();
+  await ok(billAs(cashier, await dishOrder(1), { phone: number, name: 'Meera', payments: [{ mode: 'cash', amount: 10500 }] }));
+  const customer = (await ok(cashier(`/api/customer?phone=${number}`))).id;
+  await twice('/api/wallet', { customer_id: customer, amount: 5000, mode: 'cash', request: 'retry-wallet' });
+  assert.equal((await ok(cashier(`/api/customer?phone=${number}`))).wallet, 5000);
+  const vendor = (await ok(owner('/api/e/vendors', { name: 'Retry Traders' }))).id;
+  await ok(cashier('/api/purchases', { vendor_id: vendor, lines: [{ ingredient_id: beans, qty: 2 }] }));
+  const po = async () => (await ok(cashier('/api/purchases'))).find(x => x.vendor === 'Retry Traders');
+  await ok(cashier(`/api/purchases/${(await po()).id}/receive`, { costs: { [beans]: 8000 } }));
+  await twice(`/api/purchases/${(await po()).id}/pay`, { amount: 3000, mode: 'cash', request: 'retry-pay' });
+  assert.equal((await po()).paid, 3000);
+});
+
+test('a section switched off takes its dishes off sale', async () => {
+  const section = (await ok(owner('/api/e/categories', { name: 'Seasonal' }))).id;
+  const dish = (await ok(owner('/api/e/items', { category_id: section, name: 'Mango Lassi', price: 9000, tax_rate: 5 }))).id;
+  const listed = async () => (await ok(owner('/api/menu'))).items.some(i => i.id === dish);
+  const order = () => owner('/api/orders', { type: 'takeaway', lines: [{ item_id: dish, qty: 1 }] });
+  assert.equal(await listed(), true);
+  await ok(owner(`/api/e/categories/${section}`, { active: false }));
+  assert.equal(await listed(), false);
+  assert.equal((await order()).status, 400);
+  await ok(owner(`/api/e/categories/${section}`, { active: true }));
+  await ok(order());
+});
+
+test('a sale made after a jar was counted is not lost, and a resent count is applied once', async () => {
+  const id = (await ok(owner('/api/e/ingredients', { name: 'Paneer', unit: 'kg', low_at: 1, cost: 0 }))).id;
+  await ok(owner('/api/stock/move', { ingredient_id: id, reason: 'purchase', qty: 10 }));
+  await ok(owner('/api/stock/move', { ingredient_id: id, reason: 'wastage', qty: 1 })); // stands in for a sale made after the count
+  const save = () => ok(cashier('/api/stock/count', { ingredient_id: id, counted: 8, seen: 10, request: 'count-1' }));
+  await save(); await save();
+  assert.equal((await ok(cashier('/api/stock'))).find(i => i.id === id).stock, 7, '2 were missing at the count, then 1 was used');
+});
+
+test('a menu preview refuses the same new dish twice', async () => {
+  const head = ['id', 'serial', 'section', 'name', 'description', 'price', 'tax_rate', 'veg', 'on_menu'];
+  const row = ['', '', 'Seasonal', 'Cortado', '', '150', '5', 'yes', 'yes'];
+  const plan = await ok(owner('/api/menu/import', { text: toCsv([head, row, row]) }));
+  assert.deepEqual(plan.errors.map(e => e.line), [3]);
+});
+
+test('the debrief puts what cannot wait first', async () => {
+  const db = shop.db;
+  const cream = (await ok(owner('/api/e/ingredients', { name: 'Cream', unit: 'l', low_at: 2, cost: 0 }))).id;
+  const order = await ok(owner('/api/orders', { type: 'takeaway', lines: [{ item_id: ids.dosa, qty: 1 }] }));
+  await ok(owner(`/api/orders/${order.id}/kot`, {}));
+  db.prepare('UPDATE order_lines SET sent_at=? WHERE order_id=?').run(since(1), order.id);
+  db.prepare("INSERT INTO calls (table_id,reason,created_at) VALUES (?, 'Bill', ?)").run(ids.table, since(0));
+  db.prepare("INSERT INTO reservations (name,phone,party,at,created_at) VALUES ('Rao', '9000000000', 4, ?, ?)").run(since(-0.5).slice(0, 16), since(0));
+  const vendor = (await ok(owner('/api/e/vendors', { name: 'Dairy Co' }))).id;
+  db.prepare("INSERT INTO purchases (vendor_id,lines,status,amount,user,created_at) VALUES (?, '[]', 'received', 50000, 'Asha', ?)").run(vendor, since(0));
+
+  const list = await ok(owner('/api/debrief'));
+  const find = text => list.find(f => `${f.title} ${f.detail}`.includes(text));
+  assert.equal(find('Cream').tone, 'urgent', 'nothing left is urgent');
+  assert.equal(find('T1').tone, 'urgent', 'a table is calling');
+  assert.equal(find('Rao').tone, 'urgent', 'a booking within the hour');
+  assert.equal(find('15 minutes').tone, 'urgent');
+  assert.equal(find('Dairy Co').tone, 'warn');
+  const ranks = list.map(f => ['urgent', 'warn', 'good'].indexOf(f.tone));
+  assert.deepEqual(ranks, [...ranks].sort(), 'urgent, then warn, then good');
+
+  db.prepare('UPDATE calls SET done=1').run();
+  db.prepare("UPDATE reservations SET status='cancelled' WHERE name='Rao'").run();
+  db.prepare("DELETE FROM purchases WHERE vendor_id=?").run(vendor);
+  await ok(owner(`/api/orders/${order.id}/void`, { reason: 'test' }));
+  await ok(owner(`/api/e/ingredients/${cream}`, { active: false }));
 });

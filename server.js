@@ -1,6 +1,6 @@
 // One server for the whole restaurant: every screen is a web page talking to this over the local network.
 import http from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -9,14 +9,15 @@ import qrcode from 'qrcode-generator';
 import { openDb, backup } from './db.js';
 import * as core from './core.js';
 import * as books from './books.js';
-import { floor, overview, popular } from './views.js';
+import { floor, overview, popular, debrief, expenseTotals } from './views.js';
+import { exportMenu, importMenu } from './menuio.js';
 import { report, csv, tallyXml } from './reports.js';
-import { ask } from './ai.js';
+import { ask, writeDebrief } from './ai.js';
 
 const { HttpError, bad, int, text, tx, audit, now, setting } = core;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, 'public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
 const PAGES = { '/': 'index.html', '/order': 'order.html', '/kiosk': 'order.html', '/tokens': 'screen.html', '/board': 'screen.html', '/site': 'site.html' };
 
 const PUBLIC_SETTINGS = ['name', 'address', 'phone', 'gstin', 'upi_id', 'bill_footer', 'google_review_url', 'about', 'public_url'];
@@ -281,6 +282,16 @@ function routes(db, file) {
   // table board and owner overview
   get('/api/floor', FLOOR, () => floor(db));
   get('/api/overview', OWNER, () => overview(db));
+  get('/api/debrief', CASH, ({ user }) => debrief(db, user.role));
+  post('/api/debrief/ai', OWNER, () => writeDebrief(overview(db)));
+  // changes when anything the Sell screen shows about the menu changes
+  get('/api/menu/rev', FLOOR, () => ({ rev: createHash('sha1').update(JSON.stringify(['categories', 'items', 'variations', 'addons'].map(t =>
+    db.prepare(`SELECT ${t === 'items' ? 'id,category_id,name,description,price,tax_rate,veg,active,length(photo)' : '*'} FROM ${t}`).all()))).digest('hex') }));
+  get('/api/menu/export', OWNER, () => ({ download: 'menu.csv', type: 'text/csv; charset=utf-8', body: exportMenu(db) }));
+  post('/api/menu/import', OWNER, ({ body, user }) => importMenu(db, body, user));
+  post('/api/dues/customer/:id/collect', CASH, ({ params: [id], body, user }) => books.collectFromCustomer(db, id, body, user));
+  post('/api/stock/count', CASH, ({ body, user }) => core.countStock(db, body, user));
+  get('/api/expenses/totals', CASH, () => expenseTotals(db));
 
   // customer dues and the cash drawer count
   get('/api/dues', CASH, () => books.dues(db));
@@ -306,7 +317,7 @@ function routes(db, file) {
     (SELECT COUNT(*) FROM bills b WHERE b.customer_id=c.id AND b.uid NOT IN (SELECT bill_uid FROM bill_cancels)) visits,
     (SELECT MAX(created_at) FROM bills b WHERE b.customer_id=c.id AND b.uid NOT IN (SELECT bill_uid FROM bill_cancels)) last_visit
     FROM customers c WHERE active=1 ORDER BY c.id DESC LIMIT 2000`).all());
-  post('/api/wallet', CASH, ({ body, user }) => ({ wallet: core.topUp(db, body.customer_id, body.amount, user, body.mode) }));
+  post('/api/wallet', CASH, ({ body, user }) => ({ wallet: core.topUp(db, body.customer_id, body.amount, user, body.mode, body.request) }));
   get('/api/stock', CASH, () => core.stock(db));
   post('/api/stock/move', CASH, ({ body, user }) => { core.moveStock(db, body, user); return { ok: true }; });
   // the newest hundred, and anything still open however old
@@ -315,13 +326,16 @@ function routes(db, file) {
     ORDER BY p.id DESC`).all().map(p => ({ ...p, lines: JSON.parse(p.lines) })));
   post('/api/purchases', CASH, ({ body, user }) => core.createPurchase(db, body, user));
   post('/api/purchases/:id/receive', CASH, ({ params: [id], body, user }) => core.receivePurchase(db, id, body, user));
-  post('/api/purchases/:id/pay', CASH, ({ params: [id], body, user }) => { core.payPurchase(db, id, body.amount, user, body.mode); return { ok: true }; });
+  post('/api/purchases/:id/pay', CASH, ({ params: [id], body, user }) => { core.payPurchase(db, id, body.amount, user, body.mode, body.request); return { ok: true }; });
   post('/api/purchases/:id/bill', CASH, ({ params: [id], body, user }) => { core.billPurchase(db, id, body, user); return { ok: true }; });
   post('/api/purchases/:id/cancel', CASH, ({ params: [id] }) => { core.cancelPurchase(db, id); return { ok: true }; });
   get('/api/expenses', CASH, () => db.prepare('SELECT * FROM expenses ORDER BY id DESC LIMIT 200').all());
   post('/api/expenses', CASH, ({ body, user }) => {
     if (!text(body.note)) bad('Say what it was for');
-    db.prepare('INSERT INTO expenses (note,amount,user,created_at) VALUES (?,?,?,?)').run(text(body.note), int(body.amount, 'Amount', 1), user.name, now());
+    core.tx(db, () => core.once(db, body.request, () => {
+      db.prepare('INSERT INTO expenses (note,amount,user,created_at) VALUES (?,?,?,?)').run(text(body.note), int(body.amount, 'Amount', 1), user.name, now());
+      return 0;
+    }));
     return { ok: true };
   });
   get('/api/reservations', FLOOR, () => db.prepare('SELECT * FROM reservations WHERE substr(at,1,10)>=? ORDER BY at').all(core.today()));
@@ -446,7 +460,8 @@ export function createApp(file) {
     res.setHeader('x-frame-options', 'DENY');
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:");
-    const send = (status, type, body) => { res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' }); res.end(body); };
+    // fonts never change under one name; everything else must not be kept on a shared screen
+    const send = (status, type, body) => { res.writeHead(status, { 'content-type': type, 'cache-control': type.startsWith('font/') ? 'public, max-age=31536000' : 'no-store' }); res.end(body); };
     const json = (status, data) => send(status, 'application/json', JSON.stringify(data));
     try {
       const url = new URL(req.url, 'http://local');
@@ -467,7 +482,7 @@ export function createApp(file) {
         if (!user) return json(401, { error: 'Sign in first' });
         if (!route.roles.includes(user.role)) return json(403, { error: 'Your role cannot do this' });
       }
-      const body = req.method === 'POST' ? await readBody(req, url.pathname === '/api/hq/push' ? 2e6 : 1e5) : {};
+      const body = req.method === 'POST' ? await readBody(req, url.pathname === '/api/hq/push' ? 2e6 : url.pathname === '/api/menu/import' ? 1e6 : 1e5) : {};
       const out = await route.fn({ req, res, body, user, sid, query: url.searchParams, params: params.slice(1) });
       if (out?.download) { res.setHeader('content-disposition', `attachment; filename="${out.download}"`); return send(200, out.type, out.body); }
       if (out?.raw) return send(200, out.type, out.raw);

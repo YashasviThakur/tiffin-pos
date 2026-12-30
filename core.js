@@ -48,7 +48,7 @@ export function menu(db) {
   const addons = db.prepare('SELECT * FROM addons WHERE active=1').all();
   return {
     categories: db.prepare('SELECT * FROM categories WHERE active=1 ORDER BY sort, name').all(),
-    items: db.prepare('SELECT * FROM items WHERE active=1 ORDER BY name').all().map(i => ({
+    items: db.prepare('SELECT * FROM items WHERE active=1 AND category_id IN (SELECT id FROM categories WHERE active=1) ORDER BY name').all().map(i => ({
       ...i, variations: variations.filter(v => v.item_id === i.id), addons: addons.filter(a => a.item_id === i.id),
     })),
   };
@@ -59,7 +59,7 @@ function addLines(db, orderId, lines) {
   if (!Array.isArray(lines) || !lines.length || lines.length > 100) bad('An order needs 1 to 100 lines');
   const insert = db.prepare('INSERT INTO order_lines (order_id,item_id,name,qty,price,tax_rate,note) VALUES (?,?,?,?,?,?,?)');
   for (const l of lines) {
-    const item = db.prepare('SELECT * FROM items WHERE id=? AND active=1').get(int(l.item_id, 'Item')) || bad('Item is not on the menu');
+    const item = db.prepare('SELECT * FROM items WHERE id=? AND active=1 AND category_id IN (SELECT id FROM categories WHERE active=1)').get(int(l.item_id, 'Item')) || bad('Item is not on the menu');
     let { name, price } = item;
     const variations = db.prepare('SELECT * FROM variations WHERE item_id=? AND active=1').all(item.id);
     if (l.variation_id) {
@@ -88,8 +88,8 @@ export function findCustomer(db, phone, name, address = '', create = true) {
   return Number(db.prepare('INSERT INTO customers (name,phone,address) VALUES (?,?,?)').run(text(name, 80) || 'Guest', phone, text(address)).lastInsertRowid);
 }
 
-/** A screen that lost the reply sends the same request id again; it must not order twice. */
-function once(db, request, fn) {
+/** A screen that lost the reply sends the same request id again; it must not be saved twice. */
+export function once(db, request, fn) {
   const key = text(request, 60);
   const seen = key && db.prepare('SELECT order_id FROM requests WHERE id=?').get(key);
   if (seen) return seen.order_id;
@@ -230,11 +230,14 @@ const addLedger = (db, customerId, kind, amount, ref, user) =>
 
 const paidBy = mode => (['cash', 'card', 'upi'].includes(mode) ? mode : bad('Unknown payment mode'));
 
-export function topUp(db, customerId, amount, user, mode = 'cash') {
+export function topUp(db, customerId, amount, user, mode = 'cash', request) {
   return tx(db, () => {
     db.prepare('SELECT 1 FROM customers WHERE id=?').get(int(customerId, 'Customer')) || bad('No such customer', 404);
-    addLedger(db, Number(customerId), 'wallet', int(amount, 'Amount', 100, 1e7), `topup:${paidBy(mode)}`, user.name);
-    audit(db, user.name, 'wallet_topup', { customer: Number(customerId), amount: Number(amount), mode });
+    once(db, request, () => {
+      addLedger(db, Number(customerId), 'wallet', int(amount, 'Amount', 100, 1e7), `topup:${paidBy(mode)}`, user.name);
+      audit(db, user.name, 'wallet_topup', { customer: Number(customerId), amount: Number(amount), mode });
+      return 0;
+    });
     return balance(db, Number(customerId), 'wallet');
   });
 }
@@ -350,7 +353,7 @@ export const stock = db => db.prepare(`SELECT i.*, COALESCE(SUM(m.qty),0) stock,
   .map(i => ({ ...i, low: i.stock <= i.low_at, days_left: i.per_day > 0 ? Math.max(0, Math.floor(i.stock / i.per_day)) : null }));
 
 export function moveStock(db, m, user) {
-  return tx(db, () => {
+  return tx(db, () => once(db, m.request, () => {
     db.prepare('SELECT 1 FROM ingredients WHERE id=?').get(int(m.ingredient_id, 'Ingredient')) || bad('No such ingredient', 404);
     const reason = ['purchase', 'wastage', 'adjust'].includes(m.reason) ? m.reason : bad('Reason is invalid');
     let qty = Number(m.qty);
@@ -359,6 +362,26 @@ export function moveStock(db, m, user) {
     if (reason === 'wastage') qty = -Math.abs(qty);
     db.prepare('INSERT INTO stock_moves (ingredient_id,qty,reason,vendor_id,cost,user,created_at) VALUES (?,?,?,?,?,?,?)')
       .run(Number(m.ingredient_id), qty, reason, m.vendor_id ? int(m.vendor_id, 'Vendor') : null, int(m.cost ?? 0, 'Cost'), user.name, now());
+    return 0;
+  }));
+}
+
+/** What is on the shelf, as counted. seen is the recorded level when it was counted, so sales made since still come off. */
+export function countStock(db, body, user) {
+  return tx(db, () => {
+    const id = int(body.ingredient_id, 'Ingredient');
+    db.prepare('SELECT 1 FROM ingredients WHERE id=?').get(id) || bad('No such ingredient', 404);
+    const counted = String(body.counted ?? '').trim() === '' ? NaN : Number(body.counted);
+    if (!Number.isFinite(counted) || counted < 0 || counted > 1e7) bad('Count is invalid');
+    const seen = body.seen == null ? db.prepare('SELECT COALESCE(SUM(qty),0) n FROM stock_moves WHERE ingredient_id=?').get(id).n : Number(body.seen);
+    if (!Number.isFinite(seen) || Math.abs(seen) > 1e9) bad('Count is invalid');
+    let change = 0;
+    once(db, body.request, () => {
+      change = Math.round((counted - seen) * 1000) / 1000;
+      if (change) db.prepare("INSERT INTO stock_moves (ingredient_id,qty,reason,cost,user,created_at) VALUES (?,?,'adjust',0,?,?)").run(id, change, user.name, now());
+      return 0;
+    });
+    return { change };
   });
 }
 
@@ -409,12 +432,13 @@ export function billPurchase(db, id, body, user) {
   });
 }
 
-export function payPurchase(db, id, amount, user, mode = 'cash') {
-  return tx(db, () => {
+export function payPurchase(db, id, amount, user, mode = 'cash', request) {
+  return tx(db, () => once(db, request, () => {
     const p = purchase(db, id, 'received');
     db.prepare('UPDATE purchases SET paid=paid+? WHERE id=?').run(int(amount, 'Amount', 1, p.amount - p.paid), p.id);
     audit(db, user.name, 'vendor_payment', { purchase: p.id, amount: Number(amount), mode: paidBy(mode) });
-  });
+    return 0;
+  }));
 }
 
 export function cancelPurchase(db, id) {

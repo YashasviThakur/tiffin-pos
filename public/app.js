@@ -1,7 +1,26 @@
 // Staff screens: sell, kitchen, bills, stock, customers, bookings, reports, manage, settings.
 import { $, h, api as send, screenReads, rs, paise, qr, toast, run, ask, chooseItem, printNode, receipt, newId, freshness, paid } from './common.js';
+import { attention, debrief, rotator } from './widgets.js';
+import { serial } from './csv.js';
 
 let me, poll;
+// marks what was just saved or has just changed, so the eye finds it
+const changed = id => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.add('changed');
+  el.scrollIntoView({ block: 'nearest' });
+  setTimeout(() => el.classList.remove('changed'), 2000);
+};
+const jumpTo = selector => () => document.querySelector(selector)?.scrollIntoView({ block: 'start' });
+// one request id for each set of values, so pressing Save again after a lost reply records it once
+const attempt = () => { const ids = {}; return values => (ids[JSON.stringify(values)] ||= newId()); };
+const LOST = 'No reply from the server. Press again: it will not be recorded twice.';
+// a save that worked is not reported as failed because the redraw after it did not
+const saved = async (redraw, message) => {
+  try { await redraw(); } catch { return toast('Saved, but the screen could not refresh. Check the Wi-Fi.', true); }
+  if (message) toast(message);
+};
 const { api, leave } = screenReads(send);
 const main = h('main');
 const opts = (rows, label = r => r.name) => rows.map(r => ({ value: r.id, label: label(r) }));
@@ -12,11 +31,18 @@ const today = () => new Date().toLocaleDateString('en-IN', { weekday: 'short', d
 const show = (...nodes) => {
   const list = nodes.flat(9).filter(Boolean);
   if (list[0]?.tagName === 'H1') list[0] = h('div', { class: 'heading' }, list[0], h('span', { class: 'datestamp' }, icon('Date'), today()));
+  const id = document.activeElement?.id;
   main.replaceChildren(...list);
+  if (id) document.getElementById(id)?.focus({ preventScroll: true });
 };
 // a failed refresh is shown on screen; an ended session goes back to sign-in instead of showing old orders
 const every = (ms, fn) => {
-  poll = setInterval(() => !document.querySelector('dialog') && !document.hidden && fn().then(() => freshness(true), e => (e.status === 401 ? signIn() : freshness(false))), ms);
+  let busy = false; // a slow reply must not be overtaken by the next refresh
+  poll = setInterval(() => {
+    if (busy || document.hidden || document.querySelector('dialog[open]')) return;
+    busy = true;
+    fn().then(() => freshness(true), e => (e.status === 401 ? signIn() : freshness(false))).finally(() => { busy = false; });
+  }, ms);
 };
 const MONEY_MODE = { name: 'mode', label: 'Paid by', type: 'select', value: 'cash', options: [{ value: 'cash', label: 'Cash' }, { value: 'upi', label: 'UPI' }, { value: 'card', label: 'Card' }] };
 const day = (offset = 0) => new Date(Date.now() + offset * 864e5 - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -82,21 +108,22 @@ const openSell = choice => { pick = choice; location.hash = '#sell'; };
 const STATUS = { waiting: 'Needs approval', ready: 'Ready', new: 'Not sent', preparing: 'Preparing', served: 'To pay', seated: 'Seated' };
 const place = c => (c.table_name ? `Table ${c.table_name}` : `${c.type === 'delivery' ? 'Delivery' : 'Token'} ${c.token}`);
 // a screen that redraws itself must not throw the keyboard user back to the top
-const keepFocus = draw => { const id = document.activeElement?.id; draw(); if (id) document.getElementById(id)?.focus(); };
 
 function shiftBar(shift, after) {
   const gap = s => (s.counted === s.expected ? 'matched' : `${rs(Math.abs(s.counted - s.expected))} ${s.counted < s.expected ? 'short' : 'over'}`);
   const start = run(async () => {
-    const v = await ask('Open a shift', [{ name: 'opening', label: 'Cash in the drawer now ₹', type: 'number', required: true }], 'Open shift');
-    if (v) { await api('/api/shift/open', { opening: paise(v.opening) }); await after(); }
+    const v = await ask('Open a shift', [{ name: 'opening', label: 'Cash in the drawer now ₹', type: 'number', required: true }],
+      { label: 'Open shift', save: async v => { await api('/api/shift/open', { opening: paise(v.opening) }); } });
+    if (v) await saved(after);
   });
   const close = run(async () => {
-    const v = await ask('Close the shift', [{ name: 'counted', label: 'Cash counted in the drawer ₹', type: 'number', required: true }, { name: 'note', label: 'Note (optional)' }], 'Close shift',
+    let last;
+    const v = await ask('Close the shift', [{ name: 'counted', label: 'Cash counted in the drawer ₹', type: 'number', required: true }, { name: 'note', label: 'Note (optional)' }],
+      { label: 'Close shift', save: async v => { ({ last } = await api('/api/shift/close', { counted: paise(v.counted), note: v.note })); } },
       h('p', { class: 'muted' }, 'Count first. What should be there is shown after you save.'));
     if (!v) return;
-    const { last } = await api('/api/shift/close', { counted: paise(v.counted), note: v.note });
+    await saved(after);
     toast(`Drawer ${gap(last)}: ${rs(last.counted)} counted, ${rs(last.expected)} expected`, last.counted !== last.expected);
-    await after();
   });
   const { open, last } = shift;
   return h('div', { class: 'card row' },
@@ -107,10 +134,22 @@ function shiftBar(shift, after) {
     h('button', { id: 'shift', class: open ? '' : 'primary', onclick: open ? close : start }, open ? 'Close shift' : 'Open shift'));
 }
 
+const statusOf = t => t.order?.status || (t.waiting ? 'waiting' : 'free');
+/** Remembers each table's status; returns the tables that have newly become ready or waiting. */
+const turnedOf = () => {
+  const before = new Map();
+  return tables => {
+    const turned = tables.filter(t => before.has(t.id) && before.get(t.id) !== statusOf(t) && ['ready', 'waiting'].includes(statusOf(t))).map(t => t.id);
+    for (const t of tables) before.set(t.id, statusOf(t));
+    return turned;
+  };
+};
+const turnedOnFloor = turnedOf(), turnedOnOverview = turnedOf();
+
 async function floorPage() {
-  let filter = 'all', data, seen = '';
+  let filter = 'all', data, seen = '', turned = [];
   let tab = 'tables';
-  const paint = () => keepFocus(() => {
+  const paint = () => {
     const [{ tables, queue }, calls, shift] = data;
     const occupied = tables.filter(t => t.order).length;
     const jobs = queue.filter(c => filter === 'all' || c.status === filter);
@@ -124,8 +163,8 @@ async function floorPage() {
           h('div', { class: 'boardLead' }, h('div', { class: 'grow' }, h('h2', {}, 'Dining room'), h('small', {}, `${occupied} occupied · ${tables.length - occupied} available`)),
             h('button', { id: 'takeaway', class: 'primary', onclick: () => openSell({ type: 'takeaway' }) }, icon('Bag'), 'New takeaway')),
           h('div', { class: 'seatGrid' }, tables.map(t => {
-            const status = t.order?.status || (t.waiting ? 'waiting' : 'free');
-            return h('button', { id: `seat-${t.id}`, class: 'seat', 'data-status': status, onclick: () => openSell({ type: 'dine', table_id: t.id }) },
+            const status = statusOf(t);
+            return h('button', { id: `seat-${t.id}`, class: turned.includes(t.id) ? 'seat changed' : 'seat', 'data-status': status, onclick: () => openSell({ type: 'dine', table_id: t.id }) },
               h('span', { class: 'top' }, h('span', { class: 'tableNo' }, `Table ${t.name}`), h('span', { class: 'elapsed' }, t.order ? `${t.order.minutes} min` : icon('Plus'))),
               h('span', { class: 'midSeat' }, t.order ? [h('strong', {}, rs(t.order.total)), h('small', {}, `${t.order.items} ${t.order.items === 1 ? 'item' : 'items'}`)] : [icon('Tables'), h('small', {}, `${t.seats} seats`)]),
               h('span', { class: 'state' }, h('i'), status === 'free' ? 'Available' : STATUS[status]));
@@ -142,13 +181,17 @@ async function floorPage() {
             h('p', {}, c.dishes.join(' · ')), c.note && h('p', { class: 'hint' }, c.note),
             h('div', { class: 'row end' },
               h('button', { id: `open-${c.order_id}`, class: 'soft', onclick: () => openSell(c) }, c.status === 'waiting' ? 'Review' : 'Open order'),
-              c.status === 'ready' && h('button', { id: `served-${c.order_id}`, class: 'go', onclick: run(async () => { for (const id of c.ready) await api(`/api/lines/${id}/status`, { status: 'served' }); await draw(); }) }, 'Mark served')))),
+              c.status === 'ready' && h('button', { id: `served-${c.order_id}`, class: 'go', onclick: run(async () => {
+                const mark = async status => { for (const id of c.ready) await api(`/api/lines/${id}/status`, { status }); await draw(); };
+                await mark('served');
+                toast(`${place(c)} served`, false, { label: 'Undo', run: run(() => mark('ready')) });
+              }) }, 'Mark served')))),
           !jobs.length && h('p', { class: 'muted' }, 'Nothing here.'))));
-  });
+  };
   const draw = async () => {
     data = await Promise.all([api('/api/floor'), api('/api/calls'), me.role === 'captain' ? null : api('/api/shift')]);
     const next = JSON.stringify(data);
-    if (next !== seen) { seen = next; paint(); }
+    if (next !== seen) { seen = next; turned = turnedOnFloor(data[0].tables); paint(); }
   };
   await draw();
   every(5000, draw);
@@ -156,8 +199,10 @@ async function floorPage() {
 
 /* ---------- owner overview ---------- */
 const newExpense = after => run(async () => {
-  const v = await ask('New expense', [{ name: 'note', label: 'What for', required: true }, { name: 'amount', label: 'Amount ₹', type: 'number', required: true }]);
-  if (v) { await api('/api/expenses', { note: v.note, amount: paise(v.amount) }); await after(); }
+  const id = attempt();
+  const v = await ask('New expense', [{ name: 'note', label: 'What for', required: true }, { name: 'amount', label: 'Amount ₹', type: 'number', required: true }],
+    { label: 'Save', lost: LOST, save: async v => { await api('/api/expenses', { note: v.note, amount: paise(v.amount), request: id(v) }); } });
+  if (v) await saved(after, `${rs(paise(v.amount))} for ${v.note} recorded`);
 });
 
 /* ---------- icons, drawn as in prototypes/cn-360b ---------- */
@@ -208,61 +253,52 @@ const art = (item, category) => {
 
 async function overviewPage() {
   let seen = '';
-  const paint = (o, floor) => keepFocus(() => {
-    const max = Math.max(1, ...o.week.map(d => d.total));
+  const paint = (o, floor, findings, hours) => {
     const average = Math.round(o.week.slice(0, 6).reduce((s, d) => s + d.total, 0) / 6);
     const date = (d, options) => new Date(`${d}T12:00`).toLocaleDateString('en-IN', options);
     const { cash, upi, card } = o.received;
     const metric = (n, ico, label, value, note, href) => h('a', { id: `metric-${n}`, class: `dailyMetric dm${n}`, href },
       h('span', {}, icon(ico), label, icon('Arrow')), h('strong', {}, value), h('small', {}, note));
-    const review = (ico, title, text, mark, href) => h('a', { id: `to-${title}`, class: 'priority', href },
-      h('i', {}, icon(ico)), h('span', {}, h('b', {}, title), h('small', {}, text)), mark && h('span', { class: 'badge' }, mark), icon('Arrow'));
-    const gap = o.shift.last ? o.shift.last.counted - o.shift.last.expected : 0;
-    const drawer = o.shift.open ? `Open since ${o.shift.open.opened_at.slice(11, 16)}` : o.shift.last
-      ? `Last count ${gap ? `was ${rs(Math.abs(gap))} ${gap < 0 ? 'short' : 'over'}` : 'matched'}${o.shift.last.note ? `. Note: ${o.shift.last.note}` : ''}` : 'No shift opened yet';
-    const top = o.top[0];
+    const slides = [
+      { tab: 'Week', title: 'Seven days of sales', note: `Today is in progress. The six days before averaged ${rs(average)}.`, kind: 'bars', empty: 'No bills in the last seven days.',
+        data: o.week.map((d, i) => ({ label: i === 6 ? 'Today' : date(d.date, { weekday: 'short' }), value: d.total, text: rs(d.total), mark: i === 6 })) },
+      { tab: 'Payments', title: 'How people paid today', note: `${rs(cash + upi + card)} received`, kind: 'ring', empty: 'No payments yet today.',
+        data: [['Cash', cash], ['UPI', upi], ['Card', card]].map(([label, value]) => ({ label, value, text: rs(value) })) },
+      { tab: 'Top dishes', title: 'Selling today', note: 'Most ordered dishes', kind: 'ranks', empty: 'Nothing billed yet today.',
+        data: o.top.map(i => ({ label: i.name, value: i.qty, text: String(i.qty) })) },
+      { tab: 'By hour', title: 'Today, hour by hour', note: 'Billed sales by the hour', kind: 'bars', empty: 'Nothing billed yet today.',
+        data: hours.map(([hour, , amount]) => ({ label: hour, value: Math.round(Number(amount) * 100), text: rs(Math.round(Number(amount) * 100)) })) },
+    ];
+    const turned = turnedOnOverview(floor.tables);
     show(h('div', { class: 'todayHead' },
         h('div', {}, h('span', { class: 'kicker' }, `Owner workspace / ${date(o.week[6].date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`), h('h1', {}, `Today at ${me.settings.name}`)),
         h('div', { class: 'row' }, h('button', { id: 'spend', class: 'soft', onclick: newExpense(draw) }, icon('Expenses'), 'Add expense'),
           h('button', { id: 'sell-new', class: 'primary', onclick: () => openSell({ type: 'dine' }) }, icon('Plus'), 'New order'))),
+      attention(findings),
       h('div', { class: 'daily' },
         metric(0, 'Sales', 'Billed sales', rs(o.sales), (o.bills ? `${o.bills} paid ${o.bills === 1 ? 'bill' : 'bills'} · ${rs(o.average)} average` : 'No paid bills yet') + (o.free.bills ? ` · ${o.free.bills} no-charge` : ''), '#bills'),
         metric(1, 'Orders', 'Payments received', rs(cash + upi + card), `Cash ${rs(cash)} · UPI ${rs(upi)} · Card ${rs(card)}`, '#reports'),
-        metric(2, 'Expenses', 'Expenses paid', rs(o.spent), 'Paid from the drawer', '#stock')),
+        metric(2, 'Expenses', 'Expenses paid', rs(o.spent), 'Paid from the drawer', '#expenses')),
       h('div', { class: 'managerGrid' },
         h('section', {},
-          h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h2', {}, 'Seven days of sales'), h('small', { class: 'muted' }, 'Bill totals · today is in progress')), h('a', { id: 'to-week', class: 'soft', href: '#reports' }, 'Reports', icon('Arrow'))),
-            h('div', { class: 'weekChart', 'aria-hidden': 'true' }, o.week.map((d, i) => h('div', { title: `${d.date}: ${rs(d.total)}, ${d.bills} bills` },
-              h('b', {}, rs(d.total)), h('i', { style: `height:${Math.round((d.total / max) * 130)}px` }), h('span', {}, i === 6 ? 'Today' : date(d.date, { weekday: 'short' }))))),
-            h('p', { class: 'weekNote' }, 'Previous six days averaged ', h('b', {}, rs(average)), ' per day.'),
-            h('details', {}, h('summary', { id: 'week-table' }, 'Show as a table'), table(['Date', 'Bills', 'Sales'], o.week.map(d => [d.date, d.bills, rs(d.total)])))),
-          h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h2', {}, 'On the floor'), h('small', { class: 'muted' }, `${o.floor.occupied} of ${o.floor.tables} occupied · ${o.floor.ready} ready · ${o.floor.waiting} waiting for approval`)), h('a', { id: 'to-floor', class: 'soft', href: '#floor' }, 'Open tables')),
-            h('div', { class: 'roomStrip' }, floor.tables.map(t => {
-              const status = t.order?.status || (t.waiting ? 'waiting' : 'free');
-              return h('button', { id: `room-${t.id}`, 'data-status': status, onclick: () => openSell({ type: 'dine', table_id: t.id }) },
-                h('b', {}, t.name), h('small', {}, status === 'free' ? 'Free' : STATUS[status]));
-            }))),
-          h('div', { class: 'card' }, h('h2', {}, 'Selling today'), o.top.length ? table(['Item', 'Sold'], o.top.map(i => [i.name, i.qty])) : h('p', { class: 'muted' }, 'Nothing billed yet today.'))),
+          rotator('today', slides),
+          h('div', { class: 'card floorCard' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('h2', {}, 'On the floor'), h('small', { class: 'muted' }, `${o.floor.occupied} of ${o.floor.tables} tables occupied`)), h('a', { id: 'to-floor', class: 'soft', href: '#floor' }, 'Open tables')),
+            h('div', { class: 'roomTokens' }, floor.tables.map(t => h('button', { id: `room-${t.id}`, class: turned.includes(t.id) ? 'changed' : null, 'data-status': statusOf(t), onclick: () => openSell({ type: 'dine', table_id: t.id }) },
+              h('b', {}, t.name), h('small', {}, statusOf(t) === 'free' ? 'Free' : STATUS[statusOf(t)])))))),
         h('section', {},
-          h('div', { class: 'card ownerFocus' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Owner debrief'), icon('Spark')),
-            h('p', {}, top ? [h('b', {}, top.name), ` leads today with ${top.qty} sold. `] : 'Nothing billed yet today. ', `${o.floor.ready} ${o.floor.ready === 1 ? 'order is' : 'orders are'} ready to serve.`),
-            h('small', {}, 'Worked out from today’s records')),
-          h('div', { class: 'card attention' }, h('h2', {}, 'Review now'),
-            review('Inventory', 'Stock levels', o.low.length ? `Low: ${o.low.join(', ')}` : 'Nothing marked low', o.low.length ? `${o.low.length} low` : '', '#stock'),
-            review('Customer Dues', 'Customer dues', o.dues.customers ? `Owed by ${o.dues.customers} ${o.dues.customers === 1 ? 'customer' : 'customers'}` : 'Nothing owed', o.dues.customers ? rs(o.dues.amount) : '', '#dues'),
-            review('Sales', 'Cash drawer', drawer, '', '#floor'),
-            review('Reports', 'Given away today', `Discounts ${rs(o.discounts)} · ${o.free.bills} no-charge (${rs(o.free.value)}) · ${o.cancelled} cancelled`, '', '#reports')))));
-  });
+          debrief(findings.filter(f => f.tone === 'good'), () => api('/api/debrief/ai', {})))));
+  };
   const draw = async () => {
-    const [o, floor] = await Promise.all([api('/api/overview'), api('/api/floor')]);
-    const next = JSON.stringify([o, floor.tables.map(t => [t.id, t.order?.status, t.waiting])]);
-    if (next !== seen) { seen = next; paint(o, floor); }
+    const [o, floor, findings, hourly] = await Promise.all([api('/api/overview'), api('/api/floor'), api('/api/debrief'), api(`/api/report/hourly?from=${day()}&to=${day()}`)]);
+    const next = JSON.stringify([o, floor.tables.map(t => [t.id, t.order?.status, t.waiting]), findings, hourly.rows]);
+    if (next !== seen) { seen = next; paint(o, floor, findings, hourly.rows); }
   };
   await draw();
   every(15000, draw);
 }
 
 /* ---------- sell ---------- */
+const drafts = new Map(); // what was typed for a table or order and not yet sent
 async function sell() {
   const floor = me.role !== 'captain';
   let menu = await api('/api/menu'), tables = [], orders = [], calls = [];
@@ -272,9 +308,28 @@ async function sell() {
 
   const current = () => orders.find(o => o.status === 'open' && (type === 'dine' ? !!tableId && o.table_id === tableId : o.id === orderId));
   const reload = async () => { [tables, orders, calls] = await Promise.all([api('/api/tables'), api('/api/orders'), api('/api/calls')]); draw(); };
+  let { rev } = await api('/api/menu/rev');
 
   // whatever was typed about one customer must not carry over to another table or order
   const forget = () => { guests = ''; byPhone = false; Object.assign(guest, { name: '', phone: '', address: '' }); };
+
+  const draftKey = () => (type === 'dine' ? `dine:${tableId}` : `${type}:${orderId || 'new'}`);
+  const stash = () => { if (cart.length) drafts.set(draftKey(), { cart, guests, byPhone, guest: { ...guest } }); else drafts.delete(draftKey()); };
+  const restore = (carried = []) => {
+    const draft = drafts.get(draftKey());
+    forget();
+    cart = [...(draft?.cart || []), ...carried];
+    if (draft) { ({ guests, byPhone } = draft); Object.assign(guest, draft.guest); }
+  };
+  // moving to another table or order keeps what was typed here for coming back to
+  const switchTo = change => {
+    const carried = type === 'dine' && !tableId ? cart : []; // rung up before a table was picked: it goes with the table
+    if (carried.length) drafts.delete(draftKey()); else stash();
+    change();
+    restore(carried);
+    draw();
+  };
+  restore();
 
   let saving = null, sent = {};
   const send = async () => {
@@ -290,6 +345,7 @@ async function sell() {
     cart = cart.filter(l => !lines.includes(l));
     sent = {};
     forget();
+    drafts.delete(draftKey()); // a new takeaway gets its own key from here on
     orderId = order.id;
     return order;
   };
@@ -310,19 +366,20 @@ async function sell() {
     if (!order) return toast('Add items first', true);
     await reload();
     const done = await payDialog(order.id);
-    if (done) { orderId = null; tableId = null; }
+    if (done) switchTo(() => { orderId = null; tableId = null; });
     await reload();
   });
 
   const reason = async title => (await ask(title, [{ name: 'reason', label: 'Reason', required: true }], 'Confirm'))?.reason;
 
   function draw() {
+    stash();
     const order = current();
     const lines = [...(order?.lines || []), ...cart];
     const subtotal = lines.reduce((s, l) => s + l.price * l.qty, 0);
     const categoryOf = new Map(menu.categories.map(c => [c.id, c.name]));
     const drink = i => DRINKS.includes(categoryOf.get(i.category_id));
-    const found = menu.items.filter(i => (!section || drink(i) === (section === 'Drinks')) && (!cat || i.category_id === cat) && i.name.toLowerCase().includes(search.toLowerCase()));
+    const found = menu.items.filter(i => (!section || drink(i) === (section === 'Drinks')) && (!cat || i.category_id === cat) && `${serial(i.id)} ${i.name}`.toLowerCase().includes(search.toLowerCase()));
     const picks = !section && !cat && !search ? menu.popular.map(id => menu.items.find(i => i.id === id)).filter(Boolean) : [];
     const add = async i => { const l = await chooseItem(i); if (l) { cart.push(l); draw(); } };
     const price = i => (i.variations.length ? `from ${rs(Math.min(...i.variations.map(v => v.price)))}` : rs(i.price));
@@ -348,13 +405,16 @@ async function sell() {
     const count = lines.reduce((s, l) => s + (l.kot === 0 ? 0 : l.qty), 0);
     const ticket = h('aside', { class: 'card ticket' },
       h('div', { class: 'pick' },
-        h('div', { class: 'row' }, ['dine', 'takeaway', 'delivery'].map(t => h('button', { class: type === t ? 'on' : '', onclick: () => { type = t; tableId = orderId = null; forget(); draw(); } }, { dine: 'Dine in', takeaway: 'Takeaway', delivery: 'Delivery' }[t]))),
+        h('div', { class: 'row' }, ['dine', 'takeaway', 'delivery'].map(t => h('button', { class: type === t ? 'on' : '', onclick: () => switchTo(() => { type = t; tableId = orderId = null; }) }, { dine: 'Dine in', takeaway: 'Takeaway', delivery: 'Delivery' }[t]))),
         type === 'dine'
-          ? h('div', {}, h('div', { class: 'tables' }, tables.map(t => h('button', { class: t.id === tableId ? 'on' : t.order_id ? 'busy' : '', onclick: () => { if (tableId && tableId !== t.id) { cart = []; forget(); } tableId = t.id; draw(); } }, t.name))),
+          ? h('div', {}, h('div', { class: 'tables' }, tables.map(t => {
+              const unsent = t.id !== tableId && drafts.has(`dine:${t.id}`);
+              return h('button', { id: `table-${t.id}`, class: t.id === tableId ? 'on' : t.order_id ? 'busy' : '', 'aria-label': unsent ? `${t.name}, items not sent yet` : null, onclick: () => switchTo(() => { tableId = t.id; }) }, t.name, unsent && ' •');
+            })),
             tableId && !order && h('div', { class: 'row' }, h('input', { type: 'number', min: 1, max: 200, placeholder: 'Guests', 'aria-label': 'Number of guests', value: guests, oninput: e => { guests = e.target.value; } })))
           : h('div', {},
-            h('div', { class: 'row' }, orders.filter(o => o.type === type && o.status === 'open').map(o => h('button', { class: o.id === orderId ? 'on' : '', onclick: () => { orderId = o.id; cart = []; forget(); draw(); } }, `#${o.token} ${o.customer_name || ''}`)),
-              h('button', { onclick: () => { orderId = null; cart = []; forget(); draw(); } }, '+ New')),
+            h('div', { class: 'row' }, orders.filter(o => o.type === type && o.status === 'open').map(o => h('button', { class: o.id === orderId ? 'on' : '', onclick: () => switchTo(() => { orderId = o.id; }) }, `#${o.token} ${o.customer_name || ''}`)),
+              h('button', { onclick: () => switchTo(() => { orderId = null; }) }, '+ New')),
             !order && h('div', { class: 'row' }, h('button', { class: byPhone ? 'on' : '', 'aria-pressed': String(byPhone), onclick: () => { byPhone = !byPhone; draw(); } }, 'Phone order'), guestField('phone', 'Phone'), guestField('name', 'Name'), type === 'delivery' && guestField('address', 'Delivery address')))),
       h('h2', {}, 'Order'),
       order?.note && h('p', { class: 'note' }, order.note),
@@ -371,7 +431,12 @@ async function sell() {
             await reload();
           }) }, '×')))),
         cart.map((l, i) => h('tr', {}, h('td', {}, h('b', {}, `${l.qty} × ${l.name}`), l.note && h('div', { class: 'muted' }, l.note)), h('td', { class: 'num' }, rs(l.price * l.qty)),
-          h('td', { class: 'num' }, h('button', { 'aria-label': `Remove ${l.name}`, onclick: () => { cart.splice(i, 1); draw(); } }, '×'))))),
+          h('td', { class: 'num' }, h('button', { 'aria-label': `Remove ${l.name}`, onclick: () => {
+            const from = draftKey();
+            cart.splice(i, 1);
+            draw();
+            toast(`${l.name} removed`, false, { label: 'Undo', run: () => { if (draftKey() === from) { cart.splice(i, 0, l); draw(); } } });
+          } }, '×'))))),
       !lines.length && h('p', { class: 'muted' }, 'Tap an item to add it'),
       h('div', { class: 'foot' },
         h('div', { class: 'total' }, h('span', {}, count === 1 ? '1 item · before tax' : `${count} items · before tax`), h('span', {}, rs(subtotal))),
@@ -379,7 +444,7 @@ async function sell() {
           order && h('button', { class: 'danger', onclick: run(async () => {
             const why = await reason('Void this whole order');
             if (!why) return;
-            await api(`/api/orders/${order.id}/void`, { reason: why }); slip('CANCEL', order, order.lines.filter(l => l.kot)); cart = []; orderId = null; await reload();
+            await api(`/api/orders/${order.id}/void`, { reason: why }); slip('CANCEL', order, order.lines.filter(l => l.kot)); cart = []; switchTo(() => { orderId = null; }); await reload();
           }) }, 'Void'),
           floor && (order || cart.length > 0) && h('button', { onclick: run(async () => {
             const target = await save();
@@ -391,7 +456,7 @@ async function sell() {
           h('button', { class: 'grow', onclick: kitchen }, 'Send to kitchen'),
           floor && h('button', { class: 'primary wide', onclick: pay }, 'Create bill'))));
 
-    const focus = document.activeElement?.id;
+    const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
     const chips = menu.items.some(drink) && menu.items.some(i => !drink(i));
     const categories = menu.categories.filter(c => !section || DRINKS.includes(c.name) === (section === 'Drinks'));
     show(h('h1', {}, title), called.length ? h('div', { class: 'row' }, called) : null, pending,
@@ -411,93 +476,105 @@ async function sell() {
             art(i, categoryOf.get(i.category_id)), h('span', {}, i.name), h('b', {}, price(i))))),
           !menu.items.length && h('p', { class: 'muted' }, 'The menu is empty. Add categories and items under Manage.')),
         ticket));
-    if (focus === 'search') { const s = $('#search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
-    if (focus === 'category' || focus?.startsWith('section-')) document.getElementById(focus)?.focus();
+    if (focus === 'search') $('#search').setSelectionRange(caret, caret);
   }
 
   await reload();
   // redraw only when something arrived from elsewhere, so typing is never interrupted
   let seen = '';
   every(5000, async () => {
-    const [t, o, c] = await Promise.all([api('/api/tables'), api('/api/orders'), api('/api/calls')]);
+    const [t, o, c, m] = await Promise.all([api('/api/tables'), api('/api/orders'), api('/api/calls'), api('/api/menu/rev')]);
+    if (m.rev !== rev) { rev = m.rev; menu = await api('/api/menu'); seen = ''; } // a price or a dish was changed elsewhere
     const next = JSON.stringify([t, o, c]);
     const el = document.activeElement; // draw() keeps the search box focused, so only other fields hold it back
     if (next !== seen && (['search', 'category'].includes(el?.id) || !['INPUT', 'SELECT'].includes(el?.tagName))) { seen = next; [tables, orders, calls] = [t, o, c]; draw(); }
   });
 }
 
-// after a refusal the same dialog comes back with what was typed, not an empty screen
-const alert = message => h('p', { class: 'note', role: 'alert' }, message);
 const kept = (fields, typed) => fields.map(f => ({ ...f, value: typed?.[f.name] ?? f.value }));
-const fixable = e => { if (![400, 403, 429].includes(e.status)) throw e; return alert(e.message); };
-
+const CHECK_BILLS = 'No reply from the server. Check Bills before trying again.';
 async function payDialog(orderId) {
   let { order, subtotal, total } = await api(`/api/orders/${orderId}`);
-  let first, discount = 0, refused = null;
+  const post = body => api(`/api/orders/${orderId}/bill`, body);
+  let first;
   for (;;) {
+    let discount = 0, due = total;
     first = await ask(`Bill · ${rs(total)}`, kept([
       { name: 'discount', label: `Discount in ₹ (before tax, up to ${rs(subtotal)})`, type: 'number', value: 0 },
       { name: 'phone', label: 'Customer phone (for loyalty, e-bill and pay later)', value: order.customer_phone || '' }, { name: 'name', label: 'Customer name', value: order.customer_name || '' },
       { name: 'nc', label: 'No charge (complimentary)', type: 'checkbox' },
-    ], first), 'Next', refused);
+    ], first), { label: 'Next', busy: 'Checking…', lost: 'No reply from the server. Check the Wi-Fi and try again.', save: async v => {
+      if (v.nc) return;
+      discount = paise(v.discount);
+      due = (await api(`/api/orders/${orderId}?discount=${discount}`)).total;
+      if (discount && !due) throw new Error('To give it free, tick No charge.');
+    } });
     if (!first) return null;
-    if (first.nc) break;
-    discount = paise(first.discount);
-    try {
-      const after = (await api(`/api/orders/${orderId}?discount=${discount}`)).total;
-      if (!discount || after) { total = after; break; }
-      refused = alert('To give it free, tick No charge.');
-    } catch (e) { refused = fixable(e); }
-  }
-  const save = body => api(`/api/orders/${orderId}/bill`, { ...body, phone: first.phone, name: first.name });
-  const done = async (bill, note = '') => {
-    printKot(order, bill.kot);
-    await billDialog(bill.uid, note, first.phone || order.customer_phone);
-    return bill;
-  };
-  if (first.nc) {
-    let why = null;
-    for (refused = null; ;) {
-      why = await ask('No charge bill', [{ name: 'reason', label: 'Why is there no charge?', required: true, value: why?.reason },
-        ...(me.role === 'owner' ? [] : [{ name: 'owner_pin', label: 'Owner’s PIN', type: 'password', required: true }])], 'Save bill', refused);
-      if (!why) return null;
-      try { return done(await save({ nc: true, ...why })); } catch (e) { refused = fixable(e); }
+    const who = { phone: first.phone, name: first.name };
+    const done = async (bill, note = '') => {
+      printKot(order, bill.kot);
+      await billDialog(bill.uid, note, first.phone || order.customer_phone);
+      return bill;
+    };
+    let bill;
+    if (first.nc) {
+      const why = await ask('No charge bill', [{ name: 'reason', label: 'Why is there no charge?', required: true },
+        ...(me.role === 'owner' ? [] : [{ name: 'owner_pin', label: 'Owner’s PIN', type: 'password', required: true }])],
+      { label: 'Save bill', back: true, lost: CHECK_BILLS, save: async v => { bill = await post({ ...who, nc: true, ...v }); } });
+      if (why === 'back') continue;
+      return why ? done(bill) : null;
     }
-  }
-  const phone = first.phone || order.customer_phone;
-  const customer = phone ? await api(`/api/customer?phone=${encodeURIComponent(phone)}`) : {};
-  const modes = ['cash', 'card', 'upi', ...(customer.wallet ? ['wallet'] : []), ...(customer.points ? ['points'] : []), ...(phone ? ['due'] : [])];
-  const upi = me.settings.upi_id && `upi://pay?pa=${encodeURIComponent(me.settings.upi_id)}&pn=${encodeURIComponent(me.settings.name)}&am=${(total / 100).toFixed(2)}&cu=INR`;
-  const fields = [
-    { name: 'full', label: `Paid ${rs(total)} exactly by`, type: 'select', options: [{ value: '', label: 'Choose…' }, { value: 'cash', label: 'Cash' }, { value: 'upi', label: 'UPI' }, { value: 'card', label: 'Card' }, ...(phone ? [{ value: 'due', label: 'On account, pays later' }] : [])] },
-    ...modes.map(m => ({
-      name: m, type: 'number',
-      label: m === 'due' ? 'Put on account ₹ (pays later)' : m === 'cash' ? 'Cash received' : m === 'wallet' ? `Wallet (has ${rs(customer.wallet)})` : m === 'points' ? `Points in ₹ (has ${rs(customer.points * me.point_value)})` : m.toUpperCase(),
-    })),
-  ];
-  let values, missing = null;
-  for (;;) {
-    values = await ask(`Take ${rs(total)}`, kept(fields, values), 'Save bill', missing,
-      (customer.wallet || customer.points) && ['qr', 'kiosk'].includes(order.source) ? h('p', { class: 'note' }, `The customer typed the number ${phone} themselves. Check it is theirs before using the wallet or points.`) : null,
-      h('p', { class: 'muted' }, 'For an exact payment, choose how they paid. For change or a split, fill in the boxes instead.'),
-      !phone && h('p', { class: 'muted' }, 'To pay later, press Close, then Bill, and enter the customer’s phone.'),
-      upi && h('div', { class: 'center' }, qr(upi), h('div', { class: 'muted' }, 'UPI: check your phone for the money before saving')));
-    if (!values) return null;
-    const payments = paid(values, modes, total);
-    if (!payments) { missing = alert('Not saved. Choose how they paid, or fill in a box.'); continue; }
-    const extra = payments.reduce((s, p) => s + p.amount, 0) - total;
-    // change handed back while the rest goes on account would leave a debt that was already paid
-    if (extra > 0 && payments.some(p => p.mode === 'due')) { missing = alert('Not saved. Together these come to more than the bill. Put only the unpaid part on account.'); continue; }
-    const cash = payments.find(p => p.mode === 'cash');
-    if (extra > 0 && cash && cash.amount >= extra) cash.amount -= extra;
-    try { return done(await save({ discount, payments: payments.filter(p => p.amount > 0) }), extra > 0 ? `Change to give: ${rs(extra)}` : ''); } catch (e) { missing = fixable(e); }
+    const phone = first.phone || order.customer_phone;
+    const customer = phone ? await api(`/api/customer?phone=${encodeURIComponent(phone)}`) : {};
+    const modes = ['cash', 'card', 'upi', ...(customer.wallet ? ['wallet'] : []), ...(customer.points ? ['points'] : []), ...(phone ? ['due'] : [])];
+    const upi = me.settings.upi_id && `upi://pay?pa=${encodeURIComponent(me.settings.upi_id)}&pn=${encodeURIComponent(me.settings.name)}&am=${(due / 100).toFixed(2)}&cu=INR`;
+    const fields = [
+      { name: 'full', label: `Paid ${rs(due)} exactly by`, type: 'choice', options: [{ value: 'cash', label: 'Cash' }, { value: 'upi', label: 'UPI' }, { value: 'card', label: 'Card' }, ...(phone ? [{ value: 'due', label: 'On account' }] : [])] },
+      ...modes.map(m => ({
+        name: m, type: 'number',
+        label: m === 'due' ? 'Put on account ₹ (pays later)' : m === 'cash' ? 'Cash received' : m === 'wallet' ? `Wallet (has ${rs(customer.wallet)})` : m === 'points' ? `Points in ₹ (has ${rs(customer.points * me.point_value)})` : m.toUpperCase(),
+      })),
+    ];
+    const tally = h('p', { class: 'total', 'aria-live': 'polite' });
+    // one way of saying how they paid at a time, with what is left or owed back shown as it is typed
+    const wire = form => {
+      const boxes = modes.map(m => form.elements[m]), choices = [...form.querySelectorAll('input[name=full]')];
+      const tell = () => {
+        const given = boxes.reduce((sum, b) => sum + paise(b.value), 0);
+        tally.textContent = given > due ? `Change to give: ${rs(given - due)}` : given === due || choices.some(c => c.checked) ? 'Paid in full' : `Still to pay: ${rs(due - given)}`;
+      };
+      form.addEventListener('input', e => {
+        if (e.target.name === 'full') for (const b of boxes) b.value = '';
+        else if (modes.includes(e.target.name) && e.target.value) for (const c of choices) c.checked = false;
+        tell();
+      });
+      tell();
+    };
+    let note = '';
+    const values = await ask(`Take ${rs(due)}`, fields, { label: 'Save bill', back: true, lost: CHECK_BILLS, wire, foot: tally, save: async v => {
+      const payments = paid(v, modes, due);
+      if (!payments) throw new Error('Not saved. Choose how they paid, or fill in a box.');
+      const extra = payments.reduce((s, p) => s + p.amount, 0) - due;
+      // change handed back while the rest goes on account would leave a debt that was already paid
+      if (extra > 0 && payments.some(p => p.mode === 'due')) throw new Error('Not saved. Together these come to more than the bill. Put only the unpaid part on account.');
+      const cash = payments.find(p => p.mode === 'cash');
+      if (extra > 0 && cash && cash.amount >= extra) cash.amount -= extra;
+      bill = await post({ ...who, discount, payments: payments.filter(p => p.amount > 0) });
+      note = extra > 0 ? `Change to give: ${rs(extra)}` : '';
+    } },
+    (customer.wallet || customer.points) && ['qr', 'kiosk'].includes(order.source) ? h('p', { class: 'note' }, `The customer typed the number ${phone} themselves. Check it is theirs before using the wallet or points.`) : null,
+    h('p', { class: 'muted' }, 'For an exact payment, choose how they paid. For change or a split, fill in the boxes instead.'),
+    !phone && h('p', { class: 'muted' }, 'To pay later, press Back and enter the customer’s phone.'),
+    upi && h('div', { class: 'center' }, qr(upi), h('div', { class: 'muted' }, 'UPI: check your phone for the money before saving')));
+    if (values === 'back') continue;
+    return values ? done(bill, note) : null;
   }
 }
 
 async function billDialog(uid, note = '', phone = '') {
   const bill = await api(`/api/public/bill/${uid}`);
   const link = eBill(uid);
-  const go = await ask(`Bill ${bill.fy}/${bill.number}`, [], 'Print', note && h('p', { class: 'total' }, note), receipt(bill, bill.restaurant),
+  const go = await ask(`Bill ${bill.fy}/${bill.number}`, [], { label: 'Print', focus: true }, note && h('p', { class: 'total' }, note), receipt(bill, bill.restaurant),
     h('p', { class: 'center' }, h('a', { href: link, target: '_blank', rel: 'noopener' }, 'Open e-bill'), ' · ',
       phone && h('a', { href: whatsapp(phone, `Your bill from ${bill.restaurant.name}: ${link}`), target: '_blank', rel: 'noopener' }, 'Send on WhatsApp')));
   if (go) printNode(receipt(bill, bill.restaurant, link));
@@ -506,16 +583,30 @@ async function billDialog(uid, note = '', phone = '') {
 /* ---------- kitchen ---------- */
 async function kitchen() {
   const next = { new: 'preparing', preparing: 'ready', ready: 'served' };
+  let seen = '';
+  // the same 15 minutes the overview calls late
+  const waited = t => {
+    const minutes = Math.floor((Date.now() - new Date(t[0].sent_at)) / 60000);
+    return t.some(l => l.kitchen !== 'ready') && minutes >= 15 && h('span', { class: 'badge bad' }, `${minutes} min`);
+  };
   const draw = async () => {
     const lines = await api('/api/kitchen');
+    const state = JSON.stringify([lines, Math.floor(Date.now() / 60000)]);
+    if (state === seen) return;
+    seen = state;
     const tickets = Object.values(Object.groupBy(lines, l => `${l.order_id}:${l.kot}`)); // ticket numbers restart each morning
     show(h('h1', {}, 'Kitchen tickets'), h('p', { class: 'muted' }, 'Tap a dish to move it: new → preparing → ready → served.'),
       h('div', { class: 'cards' }, tickets.map(t => {
         const status = t.every(l => l.kitchen === 'ready') ? 'ready' : t.some(l => l.kitchen !== 'new') ? 'preparing' : 'new';
         return h('div', { class: 'job', 'data-status': status },
-          h('div', { class: 'top' }, h('b', {}, t[0].table_name ? `Table ${t[0].table_name}` : `Token ${t[0].token}`), h('span', { class: 'state' }, h('i'), { new: 'New', preparing: 'Preparing', ready: 'Ready' }[status])),
+          h('div', { class: 'top' }, h('b', {}, t[0].table_name ? `Table ${t[0].table_name}` : `Token ${t[0].token}`), waited(t), h('span', { class: 'state' }, h('i'), { new: 'New', preparing: 'Preparing', ready: 'Ready' }[status])),
           h('small', { class: 'muted' }, `KOT ${t[0].kot} · ${t[0].sent_at.slice(11, 16)} · ${t[0].type}`), t[0].order_note && h('p', { class: 'hint' }, t[0].order_note),
-          t.map(l => h('button', { class: `kline ${l.kitchen}`, onclick: run(async () => { await api(`/api/lines/${l.id}/status`, { status: next[l.kitchen] }); await draw(); }) },
+          t.map(l => h('button', { id: `kline-${l.id}`, class: `kline ${l.kitchen}`, onclick: run(async () => {
+            const to = next[l.kitchen];
+            const mark = async status => { await api(`/api/lines/${l.id}/status`, { status }); await draw(); };
+            await mark(to);
+            if (to === 'served') toast(`Served: ${l.qty} × ${l.name}`, false, { label: 'Undo', run: run(() => mark('ready')) });
+          }) },
             h('b', {}, `${l.qty} × ${l.name}`), l.note && h('div', {}, l.note), h('div', { class: 'muted' }, l.kitchen))));
       })),
       !tickets.length && h('p', {}, 'No tickets waiting.'));
@@ -536,11 +627,14 @@ async function deliveries() {
     await api(`/api/orders/${o.id}/delivery`, { rider, status });
     await draw();
   });
+  let seen = '';
   const draw = async () => {
     const rows = await api('/api/deliveries');
+    if (JSON.stringify(rows) === seen) return;
+    seen = JSON.stringify(rows);
     show(h('h1', {}, 'Deliveries'), h('div', { class: 'card' }, table(['Token', 'Customer', 'Address', 'Bill', 'Rider', 'Status', ''], rows.map(o => [o.token, `${o.customer_name || ''} ${o.customer_phone || ''}`, o.address,
       o.total == null ? 'not billed' : rs(o.total), o.rider || '—', o.delivery || 'waiting',
-      h('div', { class: 'row' }, h('button', { onclick: set(o, 'assigned') }, 'Rider'), h('button', { onclick: set(o, 'out') }, 'Out'), h('button', { onclick: set(o, 'delivered') }, 'Delivered'),
+      h('div', { class: 'row' }, h('button', { id: `rider-${o.id}`, onclick: set(o, 'assigned') }, 'Rider'), h('button', { id: `out-${o.id}`, onclick: set(o, 'out') }, 'Out'), h('button', { id: `delivered-${o.id}`, onclick: set(o, 'delivered') }, 'Delivered'),
         o.customer_phone && h('a', { href: whatsapp(o.customer_phone, `${me.settings.name}: your order (token ${o.token}) is on the way${o.rider ? ` with ${o.rider}` : ''}.`), target: '_blank', rel: 'noopener' }, 'WhatsApp'))]))));
   };
   await draw();
@@ -572,112 +666,298 @@ async function bills(date = day()) {
 /* ---------- customer dues ---------- */
 const retries = {}; // one id per collection until it is saved, so a lost reply cannot count the money twice
 
-async function duesPage() {
-  const { owed, bills, collections } = await api('/api/dues');
+const METHODS = [{ value: 'cash', label: 'Cash' }, { value: 'upi', label: 'UPI' }, { value: 'card', label: 'Card' }];
+const ageOf = at => Math.max(0, Math.round((new Date(`${day()}T12:00`) - new Date(`${at.slice(0, 10)}T12:00`)) / 864e5));
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const tabs = (list, current, pick) => h('div', { class: 'tabs' }, list.map(([k, label]) =>
+  h('button', { id: `tab-${k}`, 'aria-pressed': String(k === current), class: k === current ? 'on' : '', onclick: () => pick(k) }, label)));
+const tile = (tone, ico, label, value, note, onclick) => h(onclick ? 'button' : 'div', { class: `dailyMetric dm${tone}`, onclick },
+  h('span', {}, icon(ico), label, onclick && icon('Arrow')), h('strong', {}, value), h('small', {}, note));
+const duesPage = () => customers({ tab: 'dues' });
+
+async function customers({ tab = 'dashboard', filter = 'all', message = `Hello {name}, we miss you at ${me.settings.name}!`, heading } = {}) {
+  const [all, { owed, bills, collections }, feedback] = await Promise.all([api('/api/customers'), api('/api/dues'), api('/api/feedback')]);
   for (const k of Object.keys(retries)) delete retries[k]; // the page now shows what was saved, so anything typed next is new
-  const collect = b => run(async () => {
-    const v = await ask(`Collect from ${b.name || b.phone}`, [{ name: 'amount', label: `Amount ₹ (owes ${rs(b.owed)})`, type: 'number', value: b.owed / 100, required: true }, MONEY_MODE], 'Record');
+  heading ||= tab === 'dues' ? 'Customer Dues' : 'Customers';
+  const go = next => run(() => customers({ tab, filter, message, heading, ...next }))();
+  const again = () => customers({ tab, filter, message: $('#msg')?.value ?? message, heading });
+
+  // one card per person: what they owe across all their bills
+  const debtors = [...bills.reduce((m, b) => m.set(b.customer_id, [...(m.get(b.customer_id) || []), b]), new Map()).values()]
+    .map(list => ({ id: list[0].customer_id, name: list[0].name || list[0].phone, phone: list[0].phone, bills: list, owed: list.reduce((s, b) => s + b.owed, 0), age: ageOf(list[0].created_at) }))
+    .sort((x, y) => y.age - x.age || y.owed - x.owed);
+  const quiet = all.filter(c => !c.last_visit || c.last_visit.slice(0, 10) < day(-30));
+  const month = day().slice(5, 7);
+  const birthdays = all.filter(c => c.birthday.split('-').at(-2) === month);
+  const average = feedback.length ? (feedback.reduce((s, f) => s + f.rating, 0) / feedback.length).toFixed(1) : '—';
+
+  const collect = d => run(async () => {
+    const clears = amount => {
+      let left = paise(amount);
+      if (!(left > 0)) return 'Enter the amount received.';
+      if (left > d.owed) return `That is more than the ${rs(d.owed)} owed.`;
+      const parts = [];
+      for (const b of d.bills) { if (!left) break; const take = Math.min(left, b.owed); left -= take; parts.push(`bill ${b.fy}/${b.number} ${take === b.owed ? 'paid off' : `down by ${rs(take)}`}`); }
+      return `Oldest first: ${parts.join(', ')}. Still owed: ${rs(d.owed - paise(amount))}.`;
+    };
+    let left;
+    const v = await ask(`Collect from ${d.name}`, [{ name: 'amount', label: `Amount ₹ (owes ${rs(d.owed)})`, type: 'number', value: d.owed / 100, required: true, preview: clears },
+      { name: 'mode', label: 'Paid by', type: 'choice', value: 'cash', options: METHODS }], { label: 'Record', lost: LOST, save: async v => {
+      const key = `${d.id}:${d.owed}:${v.amount}:${v.mode}`;
+      ({ owed: left } = await api(`/api/dues/customer/${d.id}/collect`, { amount: paise(v.amount), mode: v.mode, request: (retries[key] ||= newId()) }));
+      delete retries[key];
+    } });
     if (!v) return;
-    const key = `${b.uid}:${b.owed}:${v.amount}:${v.mode}`;
-    await api(`/api/dues/${b.uid}/collect`, { amount: paise(v.amount), mode: v.mode, request: (retries[key] ||= newId()) });
-    delete retries[key];
-    await duesPage();
+    await saved(again, `Collected ${rs(paise(v.amount))} from ${d.name}. ${left ? `${rs(left)} still owed.` : 'Nothing more owed.'}`);
+    changed(`person-${d.id}`);
   });
   const reverse = c => run(async () => {
     const v = await ask(`Reverse ${rs(c.amount)} from ${c.name}`, [{ name: 'reason', label: 'Reason', required: true }], 'Reverse',
       h('p', { class: 'muted' }, 'Both entries stay on record, and the amount is owed again.'));
-    if (v) { await api(`/api/collections/${c.id}/reverse`, v); await duesPage(); }
+    if (v) { await api(`/api/collections/${c.id}/reverse`, v); await again(); }
   });
-  show(h('h1', {}, 'Customer Dues'),
-      h('div', { class: 'card outstanding' }, h('small', {}, `Outstanding · ${bills.length} open ${bills.length === 1 ? 'bill' : 'bills'}`), h('b', {}, rs(owed))),
-    h('div', { class: 'card' }, bills.length ? bills.map(b => h('div', { class: 'review' },
-      h('div', { class: 'grow' }, h('b', {}, `${b.name} ${b.phone}`), h('div', { class: 'muted' }, `Bill ${b.fy}/${b.number} · ${b.created_at.slice(0, 10)} · total ${rs(b.total)}`)),
-      h('strong', {}, `Owes ${rs(b.owed)}`),
-      h('button', { onclick: collect(b) }, 'Collect'), h('button', { onclick: run(() => billDialog(b.uid)) }, 'View'),
-      h('a', { href: whatsapp(b.phone, `${me.settings.name}: ${rs(b.owed)} is pending on bill ${b.fy}/${b.number}.`), target: '_blank', rel: 'noopener' }, 'WhatsApp')))
-      : h('p', { class: 'muted' }, 'Nobody owes anything. To put a bill on account, give the customer’s phone number when billing.')),
+  const topUp = c => run(async () => {
+    const id = attempt();
+    const v = await ask(`Add to ${c.name}'s wallet`, [{ name: 'amount', label: 'Amount received ₹', type: 'number', required: true }, MONEY_MODE],
+      { label: 'Save', lost: LOST, save: async v => { await api('/api/wallet', { customer_id: c.id, amount: paise(v.amount), mode: v.mode, request: id(v) }); } });
+    if (v) await saved(again, `${rs(paise(v.amount))} added to ${c.name}'s wallet`);
+  });
+
+  const dashboard = () => {
+    const band = (from, to) => debtors.flatMap(d => d.bills).filter(b => ageOf(b.created_at) >= from && ageOf(b.created_at) <= to).reduce((s, b) => s + b.owed, 0);
+    const group = test => all.filter(test).length;
+    const findings = [
+      debtors.length && { tone: debtors[0].age > 30 ? 'urgent' : 'warn', title: `${debtors[0].name} has owed longest`, detail: `${rs(debtors[0].owed)}, oldest bill ${debtors[0].age ? `${count(debtors[0].age, 'day')} old` : 'from today'}.`, href: '#dues', act: () => go({ tab: 'dues' }) },
+      { tone: owed ? 'warn' : 'good', title: owed ? `${rs(owed)} to collect` : 'Nobody owes anything', detail: owed ? `From ${count(debtors.length, 'customer')}.` : 'Every bill is paid.', href: '#dues', act: () => go({ tab: 'dues' }) },
+      quiet.length && { tone: 'warn', title: `${count(quiet.length, 'customer')} not seen in 30 days`, detail: 'A WhatsApp note from the People tab may bring some back.', href: '#customers', act: () => go({ tab: 'people', filter: 'quiet' }) },
+      birthdays.length && { tone: 'good', title: `${count(birthdays.length, 'birthday')} this month`, detail: birthdays.slice(0, 3).map(c => c.name || c.phone).join(', '), href: '#customers', act: () => go({ tab: 'people', filter: 'birthday' }) },
+      feedback.length && { tone: 'good', title: `Feedback averages ${average} of 5`, detail: count(feedback.length, 'rating'), href: '#customers', act: () => go({ tab: 'feedback' }) },
+    ].filter(Boolean);
+    const slides = [
+      { tab: 'Age of dues', title: 'How old the dues are', note: 'Money still to collect, by the age of the bill', kind: 'bars', empty: 'Nothing is owed.',
+        data: [['0 to 7 days', 0, 7], ['8 to 30 days', 8, 30], ['Over 30 days', 31, 1e6]].map(([label, from, to]) => ({ label, value: band(from, to), text: rs(band(from, to)), mark: from > 30 })) },
+      { tab: 'Visits', title: 'How often people come', note: 'By number of bills', kind: 'ring', empty: 'No visits yet.',
+        data: [['Once', c => c.visits === 1], ['2 to 4', c => c.visits > 1 && c.visits < 5], ['5 or more', c => c.visits >= 5]].map(([label, test]) => ({ label, value: group(test), text: String(group(test)) })) },
+      { tab: 'Owes most', title: 'Who owes the most', note: 'Across all their open bills', kind: 'ranks', empty: 'Nothing is owed.',
+        data: [...debtors].sort((x, y) => y.owed - x.owed).slice(0, 5).map(d => ({ label: d.name, value: d.owed, text: rs(d.owed) })) },
+      { tab: 'Seen lately', title: 'Seen lately', note: 'Customers who came in the last 30 days', kind: 'ring', empty: 'No customers yet.',
+        data: [{ label: 'Seen', value: all.length - quiet.length, text: String(all.length - quiet.length) }, { label: 'Quiet', value: quiet.length, text: String(quiet.length) }] },
+    ];
+    return [h('div', { class: 'daily' },
+      tile(0, 'Customer Dues', 'To collect', rs(owed), count(debtors.length, 'customer'), () => go({ tab: 'dues' })),
+      tile(1, 'Customers', 'Customers', String(all.length), `${rs(all.reduce((s, c) => s + c.wallet, 0))} held in wallets`, () => go({ tab: 'people', filter: 'all' })),
+      tile(2, 'Time', 'Quiet for 30 days', String(quiet.length), 'Send them a note', () => go({ tab: 'people', filter: 'quiet' }))),
+    h('div', { class: 'managerGrid' }, h('section', {}, rotator('customers', slides)), h('section', {}, debrief(findings)))];
+  };
+
+  const duesTab = () => [
+    h('div', { class: 'card outstanding' }, h('small', {}, `Outstanding · ${count(bills.length, 'open bill')}`), h('b', {}, rs(owed))),
+    debtors.length ? h('div', { class: 'people-grid' }, debtors.map(d => h('div', { id: `person-${d.id}`, class: `card person ${d.age > 30 ? 'old' : d.age > 7 ? 'ageing' : ''}` },
+      h('div', { class: 'row' }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, d.name[0].toUpperCase()), h('div', { class: 'grow' }, h('h3', {}, d.name), h('small', { class: 'muted' }, d.phone)),
+        h('span', { class: 'badge' }, d.age ? `${count(d.age, 'day')} old` : 'today')),
+      h('strong', { class: 'amount' }, rs(d.owed)),
+      // the longer it has waited, the further round the dial
+      h('div', { class: 'age', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.min(100, Math.max(4, (d.age / 45) * 100))}%` })),
+      h('details', {}, h('summary', {}, count(d.bills.length, 'bill')), d.bills.map(b => h('div', { class: 'review' },
+        h('div', { class: 'grow' }, h('b', {}, `Bill ${b.fy}/${b.number}`), h('div', { class: 'muted' }, `${b.created_at.slice(0, 10)} · total ${rs(b.total)} · owes ${rs(b.owed)}`)),
+        h('button', { onclick: run(() => billDialog(b.uid)) }, 'View')))),
+      h('div', { class: 'row end' },
+        h('a', { class: 'soft', 'aria-label': `WhatsApp ${d.name}`, href: whatsapp(d.phone, `${me.settings.name}: ${rs(d.owed)} is pending on your account.`), target: '_blank', rel: 'noopener' }, 'WhatsApp'),
+        h('button', { id: `collect-${d.id}`, class: 'primary', 'aria-label': `Collect from ${d.name}`, onclick: collect(d) }, 'Collect')))))
+      : h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Nobody owes anything. To put a bill on account, give the customer’s phone number when billing.')),
     collections.length > 0 && h('div', { class: 'card' }, h('h2', {}, 'Recent collections'), collections.map(c => h('div', { class: 'review' },
       h('div', { class: 'grow' }, h('b', {}, c.name), h('div', { class: 'muted' }, `Bill ${c.fy}/${c.number} · ${c.created_at.slice(0, 16).replace('T', ' ')} · ${c.mode} · by ${c.user}`)),
       h('strong', {}, rs(c.amount)),
-      c.reversed ? h('span', { class: 'badge bad' }, 'reversed') : me.role === 'owner' && h('button', { class: 'danger', onclick: reverse(c) }, 'Reverse')))));
+      c.reversed ? h('span', { class: 'badge bad' }, 'reversed') : me.role === 'owner' && h('button', { class: 'danger', onclick: reverse(c) }, 'Reverse'))))];
+
+  const peopleTab = () => {
+    const rows = { all, quiet, birthday: birthdays }[filter];
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, [['all', 'Everyone'], ['quiet', 'Not seen in 30 days'], ['birthday', 'Birthday this month']].map(([k, l]) => h('button', { class: filter === k ? 'on' : '', onclick: () => go({ filter: k, message: $('#msg').value }) }, l))),
+      h('label', {}, 'WhatsApp message ({name} is replaced)', h('input', { id: 'msg', value: message })),
+      table(['Name', 'Phone', 'Visits', 'Points', 'Wallet', 'Owes', ''], rows.map(c => [c.name, c.phone, c.visits, c.points, rs(c.wallet), c.owes ? rs(c.owes) : '—',
+        h('div', { class: 'row' },
+          h('button', { 'aria-label': `WhatsApp ${c.name}`, onclick: () => window.open(whatsapp(c.phone, $('#msg').value.replaceAll('{name}', c.name)), '_blank', 'noopener') }, 'WhatsApp'),
+          h('button', { id: `topup-${c.id}`, 'aria-label': `Top up ${c.name}'s wallet`, onclick: topUp(c) }, 'Top up'))])));
+  };
+  const feedbackTab = () => h('div', { class: 'card' }, h('h2', {}, `Feedback · average ${average} of 5`),
+    table(['When', 'Bill', 'Rating', 'Comment'], feedback.map(f => [f.created_at.replace('T', ' '), `${f.fy}/${f.number}`, '★'.repeat(f.rating), f.comment])));
+
+  show(h('h1', {}, heading),
+    tabs([['dashboard', 'Dashboard'], ['dues', `Dues${debtors.length ? ` · ${debtors.length}` : ''}`], ['people', 'People'], ['feedback', 'Feedback']], tab, k => go({ tab: k })),
+    { dashboard, dues: duesTab, people: peopleTab, feedback: feedbackTab }[tab]());
 }
 
 /* ---------- stock and expenses ---------- */
-async function stockPage() {
-  const [items, vendors, expenses, purchases] = await Promise.all([api('/api/stock'), api('/api/e/vendors'), api('/api/expenses'), api('/api/purchases')]);
-  const after = fn => run(async () => { if (await fn() !== false) await stockPage(); });
+const qtyText = (q, unit) => `${Math.round(q * 1000) / 1000} ${unit}`;
+const basket = new Map(); // ingredient id -> quantity to order, kept while moving between screens
+
+async function stockPage(tab = 'shelf') {
+  const [items, vendors, purchases, recipes] = await Promise.all([api('/api/stock'), api('/api/e/vendors'), api('/api/purchases'), me.role === 'owner' ? api('/api/e/recipes') : []]);
+  const owner = me.role === 'owner';
+  const after = fn => run(async () => { if (await fn() !== false) await saved(() => stockPage(tab)); });
   const goods = p => p.lines.map(l => `${l.qty} ${l.unit} ${l.name}`).join(', ');
   const newOrder = after(async () => {
     const usable = vendors.filter(v => v.active);
-    if (!usable.length) { toast('Add a vendor under Manage first', true); return false; }
+    if (!usable.length) { toast('Add a vendor first', true); return false; }
     const v = await ask('New purchase order', [{ name: 'vendor_id', label: 'Vendor', type: 'select', value: usable[0].id, options: opts(usable) },
-      ...items.map(i => ({ name: `q${i.id}`, label: `${i.name} (${i.unit})${i.low ? ', low' : ''}`, type: 'number' }))], 'Create');
+      ...items.map(i => ({ name: `q${i.id}`, label: `${i.name} (${i.unit})${i.low ? ', low' : ''}`, type: 'number', value: basket.get(i.id) ?? '' }))],
+    { label: 'Create', save: async v => { await api('/api/purchases', { vendor_id: v.vendor_id, lines: items.filter(i => Number(v[`q${i.id}`]) > 0).map(i => ({ ingredient_id: i.id, qty: Number(v[`q${i.id}`]) })) }); } });
     if (!v) return false;
-    await api('/api/purchases', { vendor_id: v.vendor_id, lines: items.filter(i => Number(v[`q${i.id}`]) > 0).map(i => ({ ingredient_id: i.id, qty: Number(v[`q${i.id}`]) })) });
+    basket.clear();
+    tab = 'orders';
   });
   const receive = p => after(async () => {
-    const v = await ask(`Received from ${p.vendor}`, [{ name: 'bill_no', label: 'Vendor bill number' }, ...p.lines.map(l => ({ name: `c${l.ingredient_id}`, label: `Amount for ${l.qty} ${l.unit} ${l.name} ₹`, type: 'number' }))], 'Add to stock',
+    const v = await ask(`Received from ${p.vendor}`, [{ name: 'bill_no', label: 'Vendor bill number' }, ...p.lines.map(l => ({ name: `c${l.ingredient_id}`, label: `Amount for ${l.qty} ${l.unit} ${l.name} ₹`, type: 'number' }))],
+      { label: 'Add to stock', save: async v => { await api(`/api/purchases/${p.id}/receive`, { bill_no: v.bill_no, costs: Object.fromEntries(p.lines.map(l => [l.ingredient_id, paise(v[`c${l.ingredient_id}`])])) }); } },
       h('p', { class: 'muted' }, 'No bill yet? Leave the amounts empty and use Enter bill later.'));
     if (!v) return false;
-    await api(`/api/purchases/${p.id}/receive`, { bill_no: v.bill_no, costs: Object.fromEntries(p.lines.map(l => [l.ingredient_id, paise(v[`c${l.ingredient_id}`])])) });
   });
   const payVendor = p => after(async () => {
-    const v = await ask(`Pay ${p.vendor}`, [{ name: 'amount', label: 'Amount paid ₹', type: 'number', value: (p.amount - p.paid) / 100, required: true }, MONEY_MODE], 'Record');
+    const id = attempt();
+    const v = await ask(`Pay ${p.vendor}`, [{ name: 'amount', label: 'Amount paid ₹', type: 'number', value: (p.amount - p.paid) / 100, required: true }, MONEY_MODE],
+      { label: 'Record', lost: LOST, save: async v => { await api(`/api/purchases/${p.id}/pay`, { amount: paise(v.amount), mode: v.mode, request: id(v) }); } });
     if (!v) return false;
-    await api(`/api/purchases/${p.id}/pay`, { amount: paise(v.amount), mode: v.mode });
   });
   const enterBill = p => after(async () => {
-    const v = await ask(`Bill from ${p.vendor}`, [{ name: 'bill_no', label: 'Vendor bill number', value: p.bill_no }, { name: 'amount', label: 'Bill amount ₹', type: 'number', value: p.amount ? p.amount / 100 : '', required: true }], 'Save');
+    const v = await ask(`Bill from ${p.vendor}`, [{ name: 'bill_no', label: 'Vendor bill number', value: p.bill_no }, { name: 'amount', label: 'Bill amount ₹', type: 'number', value: p.amount ? p.amount / 100 : '', required: true }],
+      { label: 'Save', save: async v => { await api(`/api/purchases/${p.id}/bill`, { bill_no: v.bill_no, amount: paise(v.amount) }); } });
     if (!v) return false;
-    await api(`/api/purchases/${p.id}/bill`, { bill_no: v.bill_no, amount: paise(v.amount) });
   });
   const move = (i, reason) => run(async () => {
+    const id = attempt();
     const v = await ask(`${{ purchase: 'Purchase', wastage: 'Wastage', adjust: 'Correction' }[reason]}: ${i.name}`, [
       { name: 'qty', label: `Quantity (${i.unit})${reason === 'adjust' ? ', negative to reduce' : ''}`, type: 'number', required: true },
       ...(reason === 'purchase' ? [{ name: 'cost', label: 'Amount paid in cash ₹', type: 'number' }, { name: 'vendor_id', label: 'Vendor', type: 'select', options: [{ value: '', label: 'None' }, ...opts(vendors)] }] : []),
-    ]);
-    if (v) { await api('/api/stock/move', { ingredient_id: i.id, reason, qty: Number(v.qty), cost: paise(v.cost), vendor_id: v.vendor_id }); await stockPage(); }
+    ], { label: 'Save', lost: LOST, save: async v => { await api('/api/stock/move', { ingredient_id: i.id, reason, qty: Number(v.qty), cost: paise(v.cost), vendor_id: v.vendor_id, request: id(v) }); } });
+    if (!v) return;
+    await saved(() => stockPage(tab), `${i.name} updated`);
+    changed(`ing-${i.id}`);
   });
-  const low = items.filter(i => i.low);
-  show(h('h1', {}, 'Stock'),
-    low.length ? h('div', { class: 'card' }, h('b', {}, 'Buy soon: '), low.map(i => i.name).join(', '),
-      vendors.filter(v => v.phone).map(v => h('div', {}, h('a', { href: whatsapp(v.phone, `Hello ${v.name}, we need: ${low.map(i => i.name).join(', ')}`), target: '_blank', rel: 'noopener' }, `Order from ${v.name} on WhatsApp`)))) : null,
-    h('div', { class: 'card' }, table(['Ingredient', 'In stock', 'Lasts', ''], items.map(i => [i.name,
-      h('span', {}, `${Math.round(i.stock * 1000) / 1000} ${i.unit} `, i.low && h('span', { class: 'badge bad' }, 'low')),
-      i.days_left == null ? '—' : `about ${i.days_left} days`,
-      h('div', { class: 'row' }, h('button', { onclick: move(i, 'purchase') }, 'Purchase'), h('button', { onclick: move(i, 'wastage') }, 'Wastage'), h('button', { onclick: move(i, 'adjust') }, 'Correct'))])),
-    h('p', { class: 'muted' }, 'Add ingredients and recipes under Manage. Selling an item deducts its recipe.')),
-    h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Purchase orders'), h('button', { onclick: newOrder }, 'New purchase order')),
+  const FIELDS = fieldsFor({ items: [], ingredients: items });
+  const add = entity => run(async () => {
+    const fields = entity === 'recipes' ? fieldsFor({ items: await api('/api/e/items'), ingredients: items }).recipes : FIELDS[entity];
+    if (await editRow(entity, null, fields)) await stockPage(tab);
+  });
+  // what a week would use, less what is there; with no sales yet, back up to four times the warning level
+  const suggest = i => Math.max(1, Math.ceil((i.per_day ? i.per_day * 7 : i.low_at * 4) - i.stock));
+  const shelf = [...items].sort((a, b) => b.low - a.low || (a.days_left ?? 1e9) - (b.days_left ?? 1e9) || a.name.localeCompare(b.name));
+  const coming = new Set(purchases.filter(p => p.status === 'ordered').flatMap(p => p.lines.map(l => l.ingredient_id)));
+  const low = shelf.filter(i => i.low && !coming.has(i.id)); // what still has to be ordered
+  // most pressing first; something already ordered is not asked for twice
+  const groups = [
+    ['out', 'Run out', low.filter(i => i.stock <= 0)],
+    ['soon', 'Buy soon', low.filter(i => i.stock > 0)],
+    ['coming', 'On the way', shelf.filter(i => i.low && coming.has(i.id))],
+    ['fine', 'Enough for now', shelf.filter(i => !i.low)],
+  ];
+
+  // counting: type what is on the shelf, Enter moves to the next one
+  const saveCount = run(async () => {
+    const counted = [...document.querySelectorAll('input[data-count-of]')].filter(x => x.value !== '');
+    if (!counted.length) return toast('Type a count first', true);
+    const button = document.getElementById('save-count');
+    let fixed = 0, done = 0;
+    try {
+      for (const x of counted) {
+        button.textContent = `Saving ${done + 1} of ${counted.length}`;
+        if ((await api('/api/stock/count', { ingredient_id: Number(x.dataset.countOf), counted: x.value, seen: await x.level, request: x.dataset.request })).change) fixed++;
+        done++;
+      }
+    } catch (e) {
+      // the typed counts stay in their boxes, and saving one twice changes nothing
+      button.textContent = 'Save count';
+      throw new Error(`${done} of ${counted.length} saved. ${e.message}. Press Save count again.`);
+    }
+    await saved(() => stockPage('shelf'), fixed ? `${count(fixed, 'level')} corrected` : 'The shelf matches the records');
+  });
+  const nextBox = e => {
+    if (e.key !== 'Enter') return;
+    const boxes = [...document.querySelectorAll('input[data-count-of]')];
+    (boxes[boxes.indexOf(e.target) + 1] || document.getElementById('save-count')).focus();
+  };
+
+  const row = i => h('li', { id: `ing-${i.id}`, class: basket.has(i.id) ? 'picked' : null },
+    h('span', { class: 'what' }, h('b', {}, i.name), h('small', {}, [i.days_left == null ? 'No recent use' : `About ${count(i.days_left, 'day')} left`, i.low_at > 0 && `warns at ${qtyText(i.low_at, i.unit)}`].filter(Boolean).join(' · '))),
+    h('strong', {}, i.stock < 0 ? 'Recount' : qtyText(i.stock, i.unit)),
+    tab === 'count'
+      ? h('input', { type: 'number', step: 'any', min: 0, inputmode: 'decimal', 'data-count-of': i.id, 'aria-label': `Counted ${i.name} in ${i.unit}`, placeholder: `count (${i.unit})`, onkeydown: nextBox, onchange: e => {
+          e.target.dataset.request = newId();
+          e.target.level = api('/api/stock').then(rows => rows.find(r => r.id === i.id).stock);
+        } })
+      : h('div', { class: 'stockActions' }, [['Buy', 'purchase'], ['Waste', 'wastage'], ['Fix', 'adjust']].map(([label, reason]) => h('button', { id: `${reason}-${i.id}`, 'aria-label': `${label} ${i.name}`, onclick: move(i, reason) }, label)),
+        h('button', { id: `pick-${i.id}`, class: basket.has(i.id) ? 'on' : '', 'aria-pressed': String(basket.has(i.id)), 'aria-label': `Add ${i.name} to the order`, onclick: run(() => { basket.has(i.id) ? basket.delete(i.id) : basket.set(i.id, suggest(i)); return stockPage(tab); }) }, basket.has(i.id) ? '✓' : '+')));
+
+  const toArrive = purchases.filter(p => p.status === 'ordered').length;
+  const shelfView = () => [
+    h('div', { class: 'row' },
+      low.length > 0 && tab !== 'count' && h('button', { id: 'add-low', class: 'primary', onclick: run(() => { for (const i of low) basket.set(i.id, suggest(i)); return stockPage(tab); }) }, 'Add all low to the order'),
+      low.length > 0 && tab !== 'count' && vendors.filter(v => v.active && v.phone).map(v => h('a', { class: 'soft', href: whatsapp(v.phone, `Hello ${v.name}, we need: ${low.map(i => i.name).join(', ')}`), target: '_blank', rel: 'noopener' }, `WhatsApp ${v.name}`)),
+      items.length > 0 && h('button', { id: 'count-shelf', onclick: run(async () => {
+        await stockPage(tab === 'count' ? 'shelf' : 'count');
+        document.querySelector('input[data-count-of]')?.focus();
+      }) }, tab === 'count' ? 'Stop counting' : 'Count the shelf'),
+      tab === 'count' && h('button', { id: 'save-count', class: 'primary', onclick: saveCount }, 'Save count'),
+      h('span', { class: 'grow' }),
+      owner && h('button', { onclick: add('ingredients') }, 'Add ingredient'),
+      owner && items.length > 0 && h('button', { onclick: add('recipes') }, 'Add recipe')),
+    toArrive > 0 && h('p', { class: 'hint' }, `${count(toArrive, 'order')} still to arrive. `, h('button', { onclick: run(() => stockPage('orders')) }, 'Mark received')),
+    owner && items.length > 0 && !recipes.length && h('p', { class: 'hint' }, 'No recipes yet, so stock does not fall on its own when a dish is sold.'),
+    ...(items.length ? groups.filter(([, , list]) => list.length).map(([key, label, list]) => h('section', { class: `stockGroup ${key}` }, h('h2', {}, `${label} · ${list.length}`), h('ul', { class: 'card' }, list.map(row))))
+      : [h('div', { class: 'card' }, h('h2', {}, 'The shelf is empty'), h('p', { class: 'muted' }, 'Add your ingredients, then a recipe for each dish. Every sale then lowers the stock on its own.'))]),
+    basket.size > 0 && tab !== 'count' && h('div', { class: 'basket' }, h('span', { class: 'grow' }, `${count(basket.size, 'ingredient')} picked: ${items.filter(i => basket.has(i.id)).map(i => `${basket.get(i.id)} ${i.unit} ${i.name}`).join(', ')}`), h('button', { class: 'primary', onclick: newOrder }, 'Make purchase order'))];
+
+  const ordersView = () => h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Purchase orders'), h('button', { onclick: newOrder }, 'New purchase order')),
       table(['When', 'Vendor', 'Goods', 'Status', 'Bill', 'Amount', 'Still to pay', ''], purchases.map(p => [p.created_at.slice(0, 10), p.vendor, goods(p), p.status, p.bill_no, p.amount ? rs(p.amount) : p.status === 'received' ? h('span', { class: 'badge bad' }, 'bill not entered') : '', p.amount > p.paid ? rs(p.amount - p.paid) : '',
         h('div', { class: 'row' },
           p.status === 'ordered' && p.vendor_phone && h('a', { href: whatsapp(p.vendor_phone, `Order from ${me.settings.name}: ${goods(p)}`), target: '_blank', rel: 'noopener' }, 'WhatsApp'),
           p.status === 'ordered' && h('button', { onclick: receive(p) }, 'Received'),
           p.status === 'ordered' && h('button', { class: 'danger', onclick: after(() => api(`/api/purchases/${p.id}/cancel`, {})) }, 'Cancel'),
           p.status === 'received' && !p.paid && h('button', { onclick: enterBill(p) }, p.amount ? 'Change bill' : 'Enter bill'),
-          p.amount > p.paid && h('button', { onclick: payVendor(p) }, 'Pay'))]))),
-    h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Expenses'), h('button', { onclick: newExpense(stockPage) }, 'Add expense')), table(['When', 'What', 'By', 'Amount'], expenses.map(e => [e.created_at.replace('T', ' '), e.note, e.user, rs(e.amount)]))));
+          p.amount > p.paid && h('button', { onclick: payVendor(p) }, 'Pay'))])));
+  const vendorsView = () => h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Vendors'), owner && h('button', { onclick: add('vendors') }, 'Add vendor')),
+    table(['Name', 'Phone', ''], vendors.filter(v => v.active).map(v => [v.name, v.phone, owner && h('button', { onclick: run(async () => { if (await editRow('vendors', v, FIELDS.vendors)) await stockPage(tab); }) }, 'Edit')])));
+
+  show(h('h1', {}, 'Pantry'),
+    tabs([['shelf', 'Shelf'], ['orders', 'Purchase orders'], ['vendors', 'Vendors']], tab === 'count' ? 'shelf' : tab, k => run(() => stockPage(k))()),
+    tab === 'orders' ? ordersView() : tab === 'vendors' ? vendorsView() : shelfView());
+}
+
+/* ---------- expenses: one torn receipt each ---------- */
+async function expensesPage() {
+  const [rows, totals] = await Promise.all([api('/api/expenses'), api('/api/expenses/totals')]);
+  const nice = d => new Date(`${d}T12:00`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+  const perDay = new Map(totals.days.map(d => [d.day, d.total]));
+  const week = [...Array(7)].map((_, i) => day(i - 6));
+  const biggest = [...rows].filter(e => e.created_at.slice(0, 10) >= day(-29)).sort((a, b) => b.amount - a.amount);
+  const usual = week.slice(0, 6).reduce((s, d) => s + (perDay.get(d) || 0), 0) / 6;
+  const findings = [
+    { tone: usual && totals.today > usual * 1.5 ? 'warn' : 'good', title: totals.today ? `${rs(totals.today)} spent today` : 'Nothing spent today', detail: usual ? `The six days before averaged ${rs(Math.round(usual))}.` : 'No spending in the six days before.', href: '#expenses', act: jumpTo('.billDay') },
+    biggest[0] && { tone: 'good', title: `Largest in 30 days: ${biggest[0].note}`, detail: `${rs(biggest[0].amount)} on ${nice(biggest[0].created_at.slice(0, 10))}, by ${biggest[0].user}.`, href: '#expenses', act: jumpTo('.billDay') },
+  ].filter(Boolean);
+  const added = newExpense(expensesPage);
+  const days = [...new Set(rows.map(e => e.created_at.slice(0, 10)))];
+  show(h('h1', {}, 'Expenses'),
+    h('div', { class: 'daily' },
+      tile(0, 'Expenses', 'Today', rs(totals.today), 'Cash from the drawer'),
+      tile(1, 'Date', 'Last 7 days', rs(totals.week), 'Cash from the drawer'),
+      tile(2, 'Reports', 'Last 30 days', rs(totals.month), 'Vendor payments are counted under Pantry')),
+    h('div', { class: 'managerGrid' },
+      h('section', {}, rotator('spend', [
+        { tab: 'Daily', title: 'Spent each day', note: 'The last seven days', kind: 'bars', empty: 'Nothing spent in the last seven days.',
+          data: week.map((d, i) => ({ label: i === 6 ? 'Today' : nice(d).split(',')[0], value: perDay.get(d) || 0, text: rs(perDay.get(d) || 0), mark: i === 6 })) },
+        { tab: 'Largest', title: 'Where it went', note: 'Largest entries of the last 30 days', kind: 'ranks', empty: 'Nothing spent in 30 days.',
+          data: biggest.slice(0, 5).map(e => ({ label: e.note, value: e.amount, text: rs(e.amount) })) }])),
+      h('section', {}, debrief(findings))),
+    h('button', { class: 'addBill', onclick: added }, icon('Plus'), 'Add an expense'),
+    days.length ? days.map(d => h('section', { class: 'billDay' },
+      h('h2', {}, nice(d), h('span', {}, rs(perDay.get(d) ?? rows.filter(e => e.created_at.startsWith(d)).reduce((s, e) => s + e.amount, 0)))),
+      h('div', { class: 'bills' }, rows.filter(e => e.created_at.startsWith(d)).map(e => h('div', { class: 'bill' },
+        h('strong', {}, rs(e.amount)), h('p', {}, e.note), h('small', {}, `${e.created_at.slice(11, 16)} · ${e.user}`))))))
+      : h('p', { class: 'muted' }, 'No expenses recorded yet.'));
 }
 
 /* ---------- customers, loyalty, marketing, feedback ---------- */
-async function customers(filter = 'all', message = `Hello {name}, we miss you at ${me.settings.name}!`) {
-  const [all, feedback] = await Promise.all([api('/api/customers'), api('/api/feedback')]);
-  const month = day().slice(5, 7);
-  const rows = all.filter(c => filter === 'all' || (filter === 'quiet' ? !c.last_visit || c.last_visit.slice(0, 10) < day(-30) : c.birthday.split('-').at(-2) === month));
-  const average = feedback.length ? (feedback.reduce((s, f) => s + f.rating, 0) / feedback.length).toFixed(1) : '—';
-  show(h('h1', {}, 'Customers'),
-    h('div', { class: 'card' },
-      h('div', { class: 'row' }, [['all', 'Everyone'], ['quiet', 'Not seen in 30 days'], ['birthday', 'Birthday this month']].map(([k, l]) => h('button', { class: filter === k ? 'on' : '', onclick: () => customers(k, $('#msg').value) }, l))),
-      h('label', {}, 'WhatsApp message ({name} is replaced)', h('input', { id: 'msg', value: message })),
-      table(['Name', 'Phone', 'Visits', 'Points', 'Wallet', 'Owes', ''], rows.map(c => [c.name, c.phone, c.visits, c.points, rs(c.wallet), c.owes ? rs(c.owes) : '—',
-        h('div', { class: 'row' },
-          h('button', { onclick: () => window.open(whatsapp(c.phone, $('#msg').value.replaceAll('{name}', c.name)), '_blank', 'noopener') }, 'WhatsApp'),
-          h('button', { onclick: run(async () => {
-            const v = await ask(`Add to ${c.name}'s wallet`, [{ name: 'amount', label: 'Amount received ₹', type: 'number', required: true }, MONEY_MODE]);
-            if (v) { await api('/api/wallet', { customer_id: c.id, amount: paise(v.amount), mode: v.mode }); await customers(filter, $('#msg').value); }
-          }) }, 'Top up'))]))),
-    h('div', { class: 'card' }, h('h2', {}, `Feedback · average ${average} of 5`), table(['When', 'Bill', 'Rating', 'Comment'], feedback.map(f => [f.created_at.replace('T', ' '), `${f.fy}/${f.number}`, '★'.repeat(f.rating), f.comment]))));
-}
-
 /* ---------- table bookings ---------- */
 async function bookings() {
   const [rows, tables] = await Promise.all([api('/api/reservations'), api('/api/tables')]);
@@ -722,9 +1002,8 @@ async function reports(name = 'summary', from = day(), to = day()) {
 }
 
 /* ---------- manage menu, tables, staff ---------- */
-async function manage(entity = 'items') {
-  const [rows, categories, items, ingredients] = await Promise.all([api(`/api/e/${entity}`), api('/api/e/categories'), api('/api/e/items'), api('/api/e/ingredients')]);
-  const name = (list, id) => list.find(x => x.id === id)?.name || '—';
+const ENTITY_NAMES = { categories: 'section', items: 'item', variations: 'size', addons: 'add-on', tables: 'table', ingredients: 'ingredient', recipes: 'recipe', vendors: 'vendor', customers: 'customer', users: 'person' };
+function fieldsFor({ categories = [], items = [], ingredients = [] }) {
   const text = (n, label, extra = {}) => ({ name: n, label, ...extra });
   const money = (n, label) => ({ name: n, label: `${label} ₹`, type: 'number', money: true, required: true });
   const num = (n, label, value = 0) => ({ name: n, label, type: 'number', value, required: true });
@@ -742,17 +1021,30 @@ async function manage(entity = 'items') {
     customers: [text('name', 'Name', { required: true }), text('phone', 'Phone', { required: true }), text('email', 'Email'), text('address', 'Address'), text('birthday', 'Birthday', { type: 'date' }), text('notes', 'Notes'), active],
     users: [text('name', 'Name', { required: true }), { name: 'role', label: 'Role', type: 'select', value: 'cashier', options: ['owner', 'cashier', 'captain', 'kitchen'].map(v => ({ value: v, label: v })) }, text('pin', 'PIN (leave empty to keep)', { type: 'password' }), active],
   };
-  const fields = FIELDS[entity];
-  const edit = row => run(async () => {
-    const v = await ask(row ? 'Edit' : 'Add', fields.map(f => ({ ...f, value: row && f.name !== 'pin' ? (f.money ? row[f.name] / 100 : row[f.name]) : f.value })));
-    if (!v) return;
+  return FIELDS;
+}
+/** Adds a row, or changes one. Resolves true if something was saved. */
+async function editRow(entity, row, fields, defaults = {}) {
+  let id;
+  const done = await ask(`${row ? 'Edit' : 'Add'} ${ENTITY_NAMES[entity]}`, fields.map(f => ({ ...f, value: row && f.name !== 'pin' ? (f.money ? row[f.name] / 100 : row[f.name]) : defaults[f.name] ?? f.value })), { label: 'Save', save: async typed => {
+    const v = { ...typed };
     for (const f of fields) if (f.money) v[f.name] = paise(v[f.name]);
     if (v.remove_photo) v.photo = '';
     delete v.remove_photo;
     if (!v.pin) delete v.pin;
-    await api(row ? `/api/e/${entity}/${row.id}` : `/api/e/${entity}`, v);
-    await manage(entity);
-  });
+    ({ id } = await api(row ? `/api/e/${entity}/${row.id}` : `/api/e/${entity}`, v));
+  } });
+  if (!done) return false;
+  toast(`${done.name || ENTITY_NAMES[entity]} saved`);
+  return row?.id || id;
+}
+
+async function manage(entity = 'variations') {
+  const [rows, categories, items, ingredients] = await Promise.all([api(`/api/e/${entity}`), api('/api/e/categories'), api('/api/e/items'), api('/api/e/ingredients')]);
+  const name = (list, id) => list.find(x => x.id === id)?.name || '—';
+  const FIELDS = fieldsFor({ categories, items, ingredients });
+  const fields = FIELDS[entity];
+  const edit = row => run(async () => { if (await editRow(entity, row, fields)) await manage(entity); });
   const cell = (row, f) => f.type === 'photo' ? (row[f.name] ? h('img', { class: 'thumb', src: row[f.name], alt: '' }) : '') : f.money ? rs(row[f.name]) : f.type === 'checkbox' ? (row[f.name] ? 'Yes' : 'No')
     : f.name === 'category_id' ? name(categories, row[f.name]) : f.name === 'item_id' ? name(items, row[f.name]) : f.name === 'ingredient_id' ? name(ingredients, row[f.name]) : row[f.name];
   const tableQr = row => {
@@ -764,13 +1056,116 @@ async function manage(entity = 'items') {
   };
   const shown = fields.filter(f => f.name !== 'pin' && !f.formOnly);
   show(h('h1', {}, 'Manage'),
-    h('div', { class: 'row' }, Object.keys(FIELDS).map(k => h('button', { class: k === entity ? 'on' : '', onclick: () => manage(k) }, { categories: 'Categories', items: 'Items', variations: 'Sizes', addons: 'Add-ons', tables: 'Tables', ingredients: 'Ingredients', recipes: 'Recipes', vendors: 'Vendors', customers: 'Customers', users: 'Staff' }[k]))),
+    h('p', { class: 'muted' }, 'Items and sections are under Menu.'),
+    h('div', { class: 'row' }, Object.keys(FIELDS).filter(k => k !== 'items' && k !== 'categories').map(k => h('button', { class: k === entity ? 'on' : '', onclick: () => manage(k) }, { categories: 'Categories', items: 'Items', variations: 'Sizes', addons: 'Add-ons', tables: 'Tables', ingredients: 'Ingredients', recipes: 'Recipes', vendors: 'Vendors', customers: 'Customers', users: 'Staff' }[k]))),
     h('div', { class: 'card' }, h('div', { class: 'row end' }, h('button', { class: 'primary', onclick: edit(null) }, 'Add')),
       table([...shown.map(f => f.label), ''], rows.map(row => [...shown.map(f => cell(row, f)), h('div', { class: 'row' }, h('button', { onclick: edit(row) }, 'Edit'), entity === 'tables' && tableQr(row), entity === 'tables' && h('button', { onclick: run(async () => {
         if (!await ask(`New QR code for table ${row.name}?`, [], 'Replace it', h('p', {}, 'The printed code on that table stops working. Print the new one.'))) return;
         await api(`/api/tables/${row.id}/newkey`, {});
         await manage(entity);
       }) }, 'New code'))]))));
+}
+
+/* ---------- menu ---------- */
+const toggle = (on, label, change) => h('button', { type: 'button', role: 'switch', class: 'switch', 'aria-checked': String(on), 'aria-label': label, onclick: run(async e => {
+  const button = e.currentTarget, next = button.getAttribute('aria-checked') !== 'true';
+  button.setAttribute('aria-checked', String(next)); // shown at once, put back if the save fails
+  try { await change(next); } catch (error) { button.setAttribute('aria-checked', String(!next)); throw error; }
+}) }, h('i', {}));
+
+async function menuPage(section = 0, search = '') {
+  const [categories, items] = await Promise.all([api('/api/e/categories'), api('/api/e/items')]);
+  categories.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+  items.sort((a, b) => a.name.localeCompare(b.name));
+  const FIELDS = fieldsFor({ categories, items });
+  const chosen = categories.find(c => c.id === section);
+  const inside = id => items.filter(i => i.category_id === id);
+  const on = list => list.filter(i => i.active).length;
+  const code = c => `S${String(c.id).padStart(2, '0')}`;
+  const edit = (entity, row, defaults) => run(async () => { const id = await editRow(entity, row, FIELDS[entity], defaults); if (!id) return; await menuPage(section, search); changed(`${entity === 'items' ? 'dish' : 'section'}-${id}`); });
+  const counts = () => {
+    for (const el of document.querySelectorAll('[data-count]')) {
+      const list = Number(el.dataset.count) ? inside(Number(el.dataset.count)) : items;
+      el.textContent = `${on(list)} of ${list.length} on`;
+    }
+  };
+  const setItem = async (item, active) => { await api(`/api/e/items/${item.id}`, { active }); item.active = active ? 1 : 0; counts(); document.getElementById(`dish-${item.id}`).classList.toggle('off', !active); };
+  const setAll = active => run(async () => {
+    const list = (chosen ? inside(chosen.id) : items).filter(i => !!i.active !== active);
+    if (!list.length) return toast(`Everything here is already ${active ? 'on' : 'off'}`);
+    if (!await ask(`Turn ${count(list.length, 'item')} ${active ? 'on' : 'off'}?`, [], 'Yes, do it', h('p', {}, chosen ? `In ${chosen.name}.` : 'Across the whole menu.'))) return;
+    await setMany(list, active);
+    toast(`${count(list.length, 'item')} turned ${active ? 'on' : 'off'}`, false, { label: 'Undo', run: run(async () => { await setMany(list, !active); toast('Put back as before'); }) });
+  });
+  const setMany = async (list, active) => {
+    let done = 0;
+    try {
+      for (const item of list) {
+        if (list.length > 10 && done % 10 === 0) toast(`Updating ${done} of ${list.length}…`);
+        await api(`/api/e/items/${item.id}`, { active });
+        done++;
+      }
+    } catch (e) { throw new Error(`${done} of ${list.length} changed. ${e.message}. Press the button again for the rest.`); } finally { await menuPage(section, search); }
+  };
+
+  const importFile = run(async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const text = await file.text();
+    e.target.value = ''; // the same file can be picked again after fixing it
+    const plan = await api('/api/menu/import', { text });
+    const renames = plan.changes.filter(c => c.renamedFrom);
+    // every value that will change, as it is now and as it will be
+    const LABELS = { tax_rate: 'GST', active: 'on menu', veg: 'type' };
+    const shown = (key, v) => (key === 'price' ? rs(v) : key === 'tax_rate' ? `${v}%` : key === 'veg' ? (v ? 'veg' : 'non-veg') : key === 'active' ? (v ? 'yes' : 'no') : `“${v}”`);
+    const detail = c => (c.isNew ? `new in ${c.fields.section[1]}, ${rs(c.fields.price[1])}, GST ${c.fields.tax_rate[1]}%, ${shown('veg', c.fields.veg[1])}`
+      : Object.entries(c.fields).map(([key, [from, to]]) => `${LABELS[key] || key} ${shown(key, from)} → ${shown(key, to)}`).join(', '));
+    const summary = h('div', { class: 'importPlan' },
+      h('p', {}, `${count(plan.changes.filter(c => c.isNew).length, 'new item')}, ${count(plan.changes.filter(c => !c.isNew).length, 'change')}, ${count(plan.errors.length, 'line')} with errors.`),
+      plan.newSections.length > 0 && h('p', { class: 'note' }, `New sections: ${plan.newSections.join(', ')}. Check the spelling.`),
+      plan.errors.length > 0 && h('ul', { class: 'bad' }, plan.errors.map(x => h('li', {}, `Line ${x.line}: ${x.message}`))),
+      h('ul', {}, plan.changes.map(c => h('li', { class: c.big ? 'big' : '' }, h('b', {}, c.name), ' ', detail(c), c.big ? ' · price more than 25% different' : ''))),
+      h('p', { class: 'muted' }, 'Items left out of the file stay as they are. Sizes and add-ons are not in the file.'));
+    const ready = !plan.errors.length && plan.changes.length;
+    const v = await ask('Check before importing', ready ? renames.map(c => ({ name: `r${c.id}`, label: `Yes, rename ${c.renamedFrom} to ${c.name}`, type: 'checkbox' })) : [], ready ? 'Apply changes' : '', summary);
+    if (!v) return;
+    const { applied } = await api('/api/menu/import', { text, apply: plan.version, renames: renames.filter(c => v[`r${c.id}`]).map(c => c.id) });
+    toast(`${count(applied, 'item')} updated`);
+    await menuPage(section, search);
+  });
+
+  const card = i => h('div', { id: `dish-${i.id}`, class: `dish${i.active ? '' : ' off'}${i.veg ? '' : ' nonveg'}`, 'data-find': `${serial(i.id)} ${i.name}`.toLowerCase() },
+    h('div', { class: 'row' }, h('span', { class: 'serial' }, serial(i.id)), h('span', { class: 'grow' }), toggle(!!i.active, `${i.name} on menu`, next => setItem(i, next))),
+    h('b', {}, i.name),
+    h('small', { class: 'muted' }, `${categories.find(c => c.id === i.category_id)?.name || '—'} · ${i.veg ? 'veg' : 'non-veg'} · GST ${i.tax_rate}%`),
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, rs(i.price)), h('button', { id: `edit-${i.id}`, class: 'soft', 'aria-label': `Edit ${i.name}`, onclick: edit('items', i) }, 'Edit')));
+  const sectionTab = (id, codeText, name, list) => h('button', { id: `section-${id}`, class: `sectionTab${id === (chosen?.id || 0) ? ' on' : ''}`, 'aria-pressed': String(id === (chosen?.id || 0)), onclick: run(() => menuPage(id, '')) },
+    h('span', { class: 'serial' }, codeText), h('b', {}, name), h('small', { 'data-count': id }, `${on(list)} of ${list.length} on`));
+
+  const shown = chosen ? inside(chosen.id) : items;
+  const grid = h('div', { class: 'dishes' }, shown.map(card));
+  const nothing = h('p', { class: 'muted', hidden: shown.length > 0 }, 'No items here.');
+  const filter = value => {
+    search = value;
+    let visible = 0;
+    for (const el of grid.children) { el.hidden = !el.dataset.find.includes(value.trim().toLowerCase()); if (!el.hidden) visible++; }
+    nothing.hidden = visible > 0;
+  };
+  show(h('h1', {}, 'Menu'),
+    h('div', { class: 'row tools' },
+      h('input', { id: 'dish-search', class: 'grow', type: 'search', placeholder: 'Find by name or serial, such as K0012', 'aria-label': 'Find an item', value: search, oninput: e => filter(e.target.value) }),
+      h('a', { class: 'soft', href: '/api/menu/export', download: 'menu.csv' }, 'Export CSV'),
+      h('label', { class: 'soft fileButton' }, 'Import CSV', h('input', { type: 'file', accept: '.csv,text/csv', onchange: importFile })),
+      h('button', { onclick: edit('categories', null) }, 'Add section'),
+      h('button', { class: 'primary', onclick: edit('items', null, chosen ? { category_id: chosen.id } : {}) }, 'Add item')),
+    h('div', { class: 'sectionTabs' }, sectionTab(0, 'ALL', 'Everything', items), categories.map(c => sectionTab(c.id, code(c), c.name, inside(c.id)))),
+    h('div', { class: 'row sectionHead' },
+      h('h2', { class: 'grow' }, chosen ? chosen.name : 'Everything'),
+      chosen && h('span', { class: 'switchRow' }, 'Section on menu', toggle(!!chosen.active, `${chosen.name} section on menu`, async next => { await api(`/api/e/categories/${chosen.id}`, { active: next }); chosen.active = next ? 1 : 0; })),
+      chosen && h('button', { onclick: edit('categories', chosen) }, 'Edit section'),
+      h('button', { onclick: setAll(true) }, 'All on'), h('button', { onclick: setAll(false) }, 'All off')),
+    grid, nothing);
+  filter(search);
 }
 
 /* ---------- settings ---------- */
@@ -795,10 +1190,11 @@ const PAGES = {
   overview: ['Overview', overviewPage, ['owner'], 'Overview', 'Workspace'], floor: ['Tables', floorPage, ['owner', 'cashier', 'captain'], 'Tables', 'Workspace'],
   sell: ['Sell', sell, ['owner', 'cashier', 'captain'], 'Bag', 'Workspace'], kitchen: ['Kitchen', kitchen, ['owner', 'cashier', 'captain', 'kitchen'], 'Kitchen', 'Workspace'],
   bills: ['Bills', bills, ['owner', 'cashier'], 'Orders', 'Workspace'], customers: ['Customers', customers, ['owner', 'cashier'], 'Customers', 'Workspace'],
-  stock: ['Stock', stockPage, ['owner', 'cashier'], 'Inventory', 'Operations'], dues: ['Dues', duesPage, ['owner', 'cashier'], 'Customer Dues', 'Operations'],
+  stock: ['Pantry', () => stockPage(), ['owner', 'cashier'], 'Inventory', 'Operations'], dues: ['Dues', duesPage, ['owner', 'cashier'], 'Customer Dues', 'Operations'],
+  expenses: ['Expenses', expensesPage, ['owner', 'cashier'], 'Expenses', 'Operations'],
   bookings: ['Bookings', bookings, ['owner', 'cashier', 'captain'], 'Date', 'Operations'], delivery: ['Delivery', deliveries, ['owner', 'cashier', 'captain'], 'Time', 'Operations'],
   reports: ['Reports', reports, ['owner', 'cashier'], 'Reports', 'Operations'],
-  manage: ['Manage', manage, ['owner'], 'Menu', 'Manage'], settings: ['Settings', settings, ['owner'], 'Settings', 'Manage'],
+  menu: ['Menu', menuPage, ['owner'], 'Menu', 'Manage'], manage: ['Manage', manage, ['owner'], 'Bars', 'Manage'], settings: ['Settings', settings, ['owner'], 'Settings', 'Manage'],
 };
 
 async function route() {
@@ -811,8 +1207,12 @@ async function route() {
   for (const a of document.querySelectorAll('nav a')) a.classList.toggle('on', a.hash === `#${key}`);
   for (const p of document.querySelectorAll('[popover]:popover-open')) p.hidePopover();
   document.querySelector('nav a.on')?.scrollIntoView({ block: 'nearest', inline: 'center' }); // on a phone the menu scrolls sideways
+  for (const old of document.querySelectorAll('.toast.bad, .toast.undo')) old.remove(); // they belong to the screen being left
   show(h('p', { class: 'muted' }, 'Loading…'));
-  await run(PAGES[key][1])();
+  try { await PAGES[key][1](); } catch (e) {
+    if (e.status === 401) return signIn();
+    show(h('h1', {}, PAGES[key][0]), h('div', { class: 'card', role: 'alert' }, h('p', {}, `This screen did not load. ${e instanceof TypeError ? 'Check the Wi-Fi.' : e.message}`), h('button', { class: 'primary', onclick: route }, 'Try again')));
+  }
 }
 
 async function start() {
@@ -827,7 +1227,7 @@ async function start() {
   const bar = (ico, label, onclick) => h('button', { onclick }, icon(ico), label);
   const actions = [bar('Back', 'Back', () => history.back()), bar('Home', 'Home', () => { location.hash = ''; }), h('span', { class: 'grow' }),
     h('span', { class: 'avatar', 'aria-hidden': 'true' }, me.name[0]), h('b', { class: 'who' }, me.name),
-    bar('Lock', 'Lock', run(async () => { await api('/api/logout', {}); me = null; await signIn(); }))];
+    bar('Lock', 'Lock', run(async () => { await api('/api/logout', {}); me = null; drafts.clear(); await signIn(); }))];
   const brand = [h('img', { src: '/bean.svg', alt: '' }), me.settings.name];
   document.body.classList.toggle('crew', crew);
   document.body.replaceChildren(...(crew

@@ -25,7 +25,7 @@ npm start
 ```
 
 1. On the counter computer, open http://localhost:4790 and create the owner account. This step only works on that computer.
-2. Under **Manage**, add categories, items, sizes, add-ons, tables and staff.
+2. Under **Menu**, add sections and items. Under **Manage**, add sizes, add-ons, tables and staff.
 3. Under **Settings**, fill in the restaurant name, address, GSTIN and UPI ID.
 4. On other devices, open `http://<counter computer's IP>:4790`. `ipconfig` shows the IP. When Windows asks about Node.js, allow it on private networks only.
 
@@ -33,7 +33,7 @@ Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds t
 
 ## Kaffa House
 
-`node kaffa/setup.js` loads the café's details, its 403-item menu and 8 tables into a new database, then `npm start` asks the owner to create an account. Prices are loaded with 0% GST, matching the café's prototype; confirm that before billing. The vegetarian marks were guessed from dish names, so check every one under Manage. Pancakes, some burgers and a few other unclear dishes are marked non-veg.
+`node kaffa/setup.js` loads the café's details, its 403-item menu and 8 tables into a new database, then `npm start` asks the owner to create an account. Prices are loaded with 0% GST, matching the café's prototype; confirm that before billing. The vegetarian marks were guessed from dish names, so check every one under Menu. Pancakes, some burgers and a few other unclear dishes are marked non-veg.
 
 ## What it does
 
@@ -41,7 +41,9 @@ Enter menu prices **without tax**. Tiffin adds CGST and SGST on top and rounds t
 - Sizes, add-ons, item photos, discounts, and delivery, packing or service charges.
 - Split payment by cash, card, UPI, wallet or points, with loyalty and e-bills.
 - Kitchen screen and printed tickets, rider assignment and delivery status.
-- Stock that drops with each sale from recipes, purchase orders, vendor bills and what you still owe.
+- A pantry list that drops with each sale from recipes, with what has run out or needs buying at the top, shelf counts, purchase orders, vendor bills and what you still owe.
+- Menu switches to take a dish or a whole section off, a serial code for every item, and CSV export and import.
+- A customer dashboard, with one payment clearing a customer's oldest bills first.
 - Table bookings with pre-orders, customer feedback, expenses, reports and an audit log.
 - A table board with timers and a service queue, and an overview of the day for the owner.
 - Bills on a customer's account, collected later in parts, and no-charge bills that need the owner.
@@ -81,6 +83,16 @@ Bills, kitchen tickets and cancel slips print through the browser, sized for 80 
 
 A copy of the database is written to `data/backups/` once a day and the last 14 are kept. Copy them to another device or drive. To restore, stop the server, replace `data/tiffin.db` with a backup, delete `tiffin.db-wal` and `tiffin.db-shm` if present, and start again. **Settings** shows whether the last backup worked. A backup holds customer numbers, the API keys and the PIN hashes, so keep the copies private.
 
+## Menu as a spreadsheet
+
+**Menu** → **Export CSV** gives one line per item. Change prices or names in a spreadsheet, or add lines with an empty id for new items, then **Import CSV**. A preview lists every change first. Renames have to be ticked, price changes of more than 25% are marked, and a file with a bad line changes nothing. A blank cell leaves that value as it is, and items left out of the file are not touched. Sizes and add-ons are not in the file.
+
+## AI debrief
+
+The owner's Overview starts with **Needs attention**. **Now** holds what cannot wait: orders ready to serve or over 15 minutes in the kitchen, tables calling, bookings within the hour, deliveries with no rider, ingredients that have run out and a failed backup. **Today** holds what can wait a few hours: what to buy soon, money owed to you or by you, booking requests and low ratings.
+
+The **AI debrief** card is worked out on your computer from your records, and no AI is involved. On the Overview screen the owner can press **Ask Claude** for three written sentences. That sends today's totals, the six-day average and the names of today's best sellers to Claude. No customer names, phone numbers or notes are sent. Each press is billed to your Anthropic account, and it needs the same sign-in as below.
+
 ## Ask your data (optional)
 
 The owner can type a question on the Reports screen, such as "which dish sold most last weekend?". It needs internet and an Anthropic sign-in on the counter computer, and each question is billed to that account.
@@ -89,7 +101,7 @@ The owner can type a question on the Reports screen, such as "which dish sold mo
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
-Your question and the table layout are sent to Claude, which writes a database query. The query runs on your computer and the results are not sent back. It uses Claude Opus 5.6, which keeps request data for 30 days. If that model declines a question, Anthropic's server-side fallback passes it to another Claude model.
+Your question and the table layout are sent to Claude, which writes a database query. The query runs on your computer and its results are not sent back. It uses Claude Opus 5.6, which keeps request data for 30 days. If that model declines a question, Anthropic's server-side fallback passes it to another Claude model.
 
 ## Several outlets
 
@@ -124,6 +136,10 @@ Not included:
 - A central menu pushed to outlets. Head office receives bills only.
 - Reading vendor invoices from a photo, and opening a cash drawer from the software.
 - Payroll, staff task management and retail billing, which Petpooja sells as separate products.
+
+## Fonts
+
+Headings use Lora and everything else uses Manrope. Both are in `public/fonts/` under the SIL Open Font License, with the licence text beside them.
 
 ## Tests
 

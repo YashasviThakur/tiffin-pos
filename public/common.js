@@ -46,11 +46,15 @@ export function paid(values, modes, total) {
 }
 export const qr = text => h('img', { class: 'qr', alt: 'QR code', src: `/api/qr?text=${encodeURIComponent(text)}` });
 
-export function toast(message, bad = false) {
-  const el = h('div', { class: `toast${bad ? ' bad' : ''}`, role: 'status' }, message);
+/** One message at a time. An error stays until dismissed. action: { label, run }, such as Undo. */
+export function toast(message, bad = false, action) {
+  for (const old of document.querySelectorAll('.toast')) old.remove();
+  const el = h('div', { class: `toast${bad ? ' bad' : ''}${action ? ' undo' : ''}`, role: bad ? 'alert' : 'status' }, h('span', {}, message),
+    action && h('button', { type: 'button', onclick: () => { el.remove(); action.run(); } }, action.label),
+    bad && h('button', { type: 'button', 'aria-label': 'Dismiss', onclick: () => el.remove() }, '×'));
   // inside an open dialog, or the message would sit behind it
   (document.querySelector('dialog[open]:last-of-type') || document.body).append(el);
-  setTimeout(() => el.remove(), 3500);
+  if (!bad) setTimeout(() => el.remove(), action ? 8000 : 3500);
 }
 /** Runs an action and shows its error instead of losing it. A second tap while it is still working does nothing. */
 export const run = fn => {
@@ -58,7 +62,9 @@ export const run = fn => {
   return async (...args) => {
     if (busy) return args[0]?.preventDefault?.(); // or a repeated form submit would reload the page
     busy = true;
-    try { return await fn(...args); } catch (e) { toast(e.message, true); } finally { busy = false; }
+    const pressed = args[0]?.currentTarget;
+    const slow = pressed?.setAttribute && setTimeout(() => pressed.setAttribute('aria-busy', 'true'), 150);
+    try { return await fn(...args); } catch (e) { toast(e.message, true); } finally { busy = false; clearTimeout(slow); pressed?.removeAttribute?.('aria-busy'); }
   };
 };
 
@@ -81,29 +87,74 @@ async function smallPhoto(file) {
   return canvas.toDataURL('image/jpeg', 0.75);
 }
 
-/** A form in a modal. Resolves to the values, or null if closed. */
+/**
+ * A form in a modal. Resolves to the values, or null if closed.
+ * submit: the button's text, or { label, save, busy, lost, back, focus, foot, wire }. With save the dialog
+ * stays open until it succeeds, so a refused or lost save keeps what was typed. back resolves to 'back'.
+ */
 export function ask(title, fields, submit = 'Save', ...extra) {
+  const option = typeof submit === 'object' ? submit : { label: submit };
   return new Promise(done => {
     const controls = fields.map(f => {
       const common = { name: f.name, required: f.required };
-      const input = f.type === 'select'
+      // a few big buttons instead of a drop-down
+      const input = f.type === 'choice'
+        ? h('fieldset', { class: 'choices' }, h('legend', {}, f.label), f.options.map(o => h('label', {}, h('input', { type: 'radio', name: f.name, value: o.value, checked: o.value === f.value }), h('span', {}, o.label))))
+        : f.type === 'select'
         ? h('select', { ...common, value: f.value ?? '' }, f.options.map(o => h('option', { value: o.value }, o.label)))
         : f.type === 'checkbox' ? h('input', { ...common, required: false, type: 'checkbox', checked: !!f.value })
         : f.type === 'photo' ? h('input', { name: f.name, type: 'file', accept: 'image/*', onchange: async e => { if (e.target.files[0]) e.target.dataset.photo = await smallPhoto(e.target.files[0]); } })
         : h('input', { ...common, type: f.type || 'text', value: f.value ?? '', step: f.type === 'number' ? 'any' : null, inputmode: f.type === 'password' ? 'numeric' : null, autocomplete: 'off' });
-      return { f, input };
+      // a line under the box saying what this value will do
+      const note = f.preview && h('small', { class: 'preview', 'aria-live': 'polite' }, f.preview(input.value));
+      if (note) input.addEventListener('input', () => { note.textContent = f.preview(input.value); });
+      if (f.type === 'number' && f.value) input.addEventListener('focus', () => input.select()); // typing replaces the suggestion
+      return { f, input, note };
     });
+    let saving = false;
+    const error = h('p', { class: 'note', role: 'alert', hidden: true });
+    const send = option.label && h('button', { class: 'primary', autofocus: option.focus }, option.label);
+    const submitted = async values => {
+      if (!option.save) return finish(values);
+      if (saving) return;
+      saving = true;
+      error.hidden = true;
+      const buttons = [...dialog.querySelectorAll('.row.end button')];
+      for (const b of buttons) b.disabled = true;
+      send.textContent = option.busy || 'Saving…';
+      try { finish((await option.save(values)) ?? values); }
+      catch (e) {
+        if (!dialog.open) { toast(e.message, true); return finish(null); }
+        // fetch throws TypeError when no reply came at all
+        error.textContent = e instanceof TypeError ? option.lost || 'No reply from the server. Check whether it saved before trying again.' : e.message;
+        error.hidden = false;
+      } finally {
+        saving = false;
+        for (const b of buttons) b.disabled = false;
+        send.textContent = option.label;
+      }
+    };
     const dialog = h('dialog', {},
       h('form', { method: 'dialog', onsubmit: e => {
         e.preventDefault();
-        finish(Object.fromEntries(controls.map(({ f, input }) => [f.name, f.type === 'checkbox' ? input.checked : f.type === 'photo' ? input.dataset.photo : input.value])));
+        submitted(Object.fromEntries(controls.map(({ f, input }) => [f.name, f.type === 'checkbox' ? input.checked : f.type === 'photo' ? input.dataset.photo : f.type === 'choice' ? input.querySelector('input:checked')?.value ?? '' : input.value])));
       } },
         h('h2', {}, title), extra,
-        controls.map(({ f, input }) => h('label', { class: f.type === 'checkbox' ? 'check' : '' }, h('span', {}, f.label), input)),
-        h('div', { class: 'row end' }, h('button', { type: 'button', onclick: () => finish(null) }, 'Close'), submit && h('button', { class: 'primary' }, submit))));
-    const finish = v => { dialog.close(); dialog.remove(); done(v); }; // close() hands focus back to where it was
-    dialog.addEventListener('cancel', () => finish(null));
+        controls.map(({ f, input, note }) => (f.type === 'choice' ? input : h('label', { class: f.type === 'checkbox' ? 'check' : '' }, h('span', {}, f.label), input, note))),
+        option.foot, error,
+        h('div', { class: 'row end' }, h('button', { type: 'button', onclick: () => finish(null) }, 'Close'), option.back && h('button', { type: 'button', onclick: () => finish('back') }, 'Back'), send)));
+    let closed = false;
+    const finish = v => {
+      if (closed) return;
+      closed = true;
+      dialog.close(); // hands focus back to where it was
+      dialog.inert = true;
+      setTimeout(() => dialog.remove(), 200); // stays long enough to roll up
+      done(v);
+    };
+    dialog.addEventListener('cancel', e => (saving ? e.preventDefault() : finish(null)));
     document.body.append(dialog);
+    option.wire?.(dialog.querySelector('form'));
     dialog.showModal();
   });
 }

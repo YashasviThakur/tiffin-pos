@@ -42,7 +42,7 @@ export const sumOf = (entries, account) => entries.reduce((s, e) => s + (e.accou
 export const owedOnBill = (db, uid) => db.prepare('SELECT COALESCE(SUM(amount),0) n FROM dues WHERE bill_uid=?').get(uid).n;
 
 export function dues(db) {
-  const bills = db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.created_at, c.name, c.phone, SUM(d.amount) owed
+  const bills = db.prepare(`SELECT b.uid, b.fy, b.number, b.total, b.created_at, c.id customer_id, c.name, c.phone, SUM(d.amount) owed
     FROM dues d JOIN bills b ON b.uid=d.bill_uid JOIN customers c ON c.id=d.customer_id GROUP BY b.uid HAVING SUM(d.amount)>0 ORDER BY b.id`).all();
   const collections = db.prepare(`SELECT d.id, -d.amount amount, d.mode, d.user, d.created_at, b.fy, b.number, c.name,
       EXISTS (SELECT 1 FROM dues r WHERE r.reverses=d.id) reversed
@@ -69,6 +69,36 @@ export function collectDue(db, uid, body, user) {
     addDue(db, { customer_id: bill.customer_id, bill_uid: String(uid), amount: -amount, mode: mode(body.mode), request, user: user.name });
     audit(db, user.name, 'due_collected', { bill: `${bill.fy}/${bill.number}`, amount, mode: body.mode });
     return { owed: owed - amount };
+  });
+}
+
+/** One payment against everything a customer owes, oldest bill first, all or nothing. */
+export function collectFromCustomer(db, customerId, body, user) {
+  return tx(db, () => {
+    const id = int(customerId, 'Customer');
+    const request = text(body.request, 60) || bad('Reload this page and record it again');
+    const owing = () => db.prepare(`SELECT d.bill_uid uid, b.fy, b.number, SUM(d.amount) owed FROM dues d JOIN bills b ON b.uid=d.bill_uid
+      WHERE d.customer_id=? GROUP BY d.bill_uid HAVING SUM(d.amount)>0 ORDER BY b.id`).all(id);
+    const total = () => owing().reduce((s, b) => s + b.owed, 0);
+    // a screen that lost the reply asks again; the money must not be counted twice
+    const saved = db.prepare("SELECT EXISTS (SELECT 1 FROM dues r WHERE r.reverses=d.id) reversed FROM dues d WHERE substr(d.request,1,?)=?").all(request.length + 1, `${request}:`);
+    if (saved.some(s => s.reversed)) bad('That collection was reversed. Reload this page and record it again.', 409);
+    if (saved.length) return { owed: total(), cleared: [] };
+    const bills = owing();
+    const owed = total();
+    if (!owed) bad('Nothing is owed', 409);
+    let left = int(body.amount, 'Amount', 1, owed);
+    const paidBy = mode(body.mode);
+    const cleared = [];
+    for (const b of bills) {
+      if (!left) break;
+      const amount = Math.min(left, b.owed);
+      addDue(db, { customer_id: id, bill_uid: b.uid, amount: -amount, mode: paidBy, request: `${request}:${b.uid}`, user: user.name });
+      audit(db, user.name, 'due_collected', { bill: `${b.fy}/${b.number}`, amount, mode: paidBy });
+      cleared.push({ bill: `${b.fy}/${b.number}`, amount });
+      left -= amount;
+    }
+    return { owed: total(), cleared };
   });
 }
 
